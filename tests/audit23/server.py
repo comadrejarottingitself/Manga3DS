@@ -46,6 +46,15 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, OSError):
             self.close_connection = True
 
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", "0") or 0)
+        if length:
+            try:
+                self.rfile.read(length)
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                pass
+        self.do_GET()
+
     def do_GET(self):
         path = urlsplit(self.path).path
         count = log_request_path(path)

@@ -1,27 +1,90 @@
-const int bg=0x060609,panel=0x17171e,red=0xff3152,white=0xfaf8f6,muted=0xb3b4c0;
+const int bg=0x090809,panel=0x211a1e,red=0xd12b49,white=0xeae5da,muted=0xb9afb0;
 struct Canvas{
- u8* p;int w;
- Canvas(gfxScreen_t s):p(gfxGetFramebuffer(s,GFX_LEFT,NULL,NULL)),w(s==GFX_TOP?400:320){}
+private:
+ nocturne_fb::View fb;
+ static nocturne_fb::View capture(gfxScreen_t s){
+  if(s!=GFX_TOP&&s!=GFX_BOTTOM)return nocturne_fb::View();
+  if(gfxGetScreenFormat(s)!=GSP_BGR8_OES)return nocturne_fb::View();
+  const bool wide=s==GFX_TOP&&gfxIsWide();
+  if(wide)return nocturne_fb::View();
+  u16 stride=0,columns=0;
+  u8 *ptr=gfxGetFramebuffer(s,GFX_LEFT,&stride,&columns);
+  return nocturne_fb::View::Acquire(ptr,true,stride,columns,s==GFX_TOP?400:320,wide);
+ }
+public:
+ const int w;
+ explicit Canvas(gfxScreen_t s):fb(capture(s)),w(fb.width()){}
+ bool ready()const{return fb.ready();}
+ // Only access for optimized loops: validated vertical run, never raw base.
+ u8* column(int x,int y,int count)const{return fb.column(x,y,count);}
  void pixel(int x,int y,int col,int a=255){
-  if(x<0||x>=w||y<0||y>=240||!a)return;
-  u8 *d=p+3*(x*240+239-y);
-  for(int k=0;k<3;k++,col>>=8)d[k]=((col&255)*a+d[k]*(255-a)+127)/255;
+  if(a<=0||a>255)return;
+  u8 *d=fb.pixel(x,y);if(!d)return;
+  if(a==255){d[0]=col;d[1]=col>>8;d[2]=col>>16;return;}
+  const int inv=255-a;
+  const int c0=col&255,c1=(col>>8)&255,c2=(col>>16)&255;
+  d[0]=(u8)(((c0*a+d[0]*inv+128)*257)>>16);
+  d[1]=(u8)(((c1*a+d[1]*inv+128)*257)>>16);
+  d[2]=(u8)(((c2*a+d[2]*inv+128)*257)>>16);
  }
  void rect(int x,int y,int width,int height,int col){
-  for(int i=max(0,x);i<min(w,x+width);i++)for(int j=max(0,y);j<min(240,y+height);j++){
-   u8*d=p+3*(i*240+239-j);d[0]=col;d[1]=col>>8;d[2]=col>>16;
+  const auto clip=fb.clip(x,y,width,height);
+  if(clip.empty())return;
+  const int x0=clip.x0,x1=clip.x1,y0=clip.y0,y1=clip.y1;
+  const u8 b0=col,b1=col>>8,b2=col>>16;
+  for(int i=x0;i<x1;i++){
+   u8*d=fb.column(i,y1-1,y1-y0);if(!d)continue;
+   for(int j=y1-1;j>=y0;--j,d+=3){d[0]=b0;d[1]=b1;d[2]=b2;}
   }
  }
+ void Pixel(int x,int y,visual::Color color){pixel(x,y,color);}
+ void BlendPixel(int x,int y,visual::Color color,int alpha){pixel(x,y,color,alpha);}
+ int Width()const{return w;} int Height()const{return 240;}
+ static unsigned int nextCodepoint(const string&s,size_t&i){
+  unsigned char c=s[i];
+  if(c<0x80){++i;return c;}
+  int n=(c&0xE0)==0xC0?2:(c&0xF0)==0xE0?3:4;
+  unsigned int cp=c&((n==2)?0x1Fu:(n==3)?0x0Fu:0x07u);
+  for(int k=1;k<n&&i+k<(int)s.size();++k)cp=(cp<<6)|((unsigned char)s[i+k]&0x3Fu);
+  i+=n;
+  return cp;
+ }
+ static int glyphIndex(unsigned int cp){int g=ink::glyphIndex(cp);return g<0?31:g;}
  static int width(const string&s,const ink::Font&f=ink::small){
-  int n=0;for(unsigned char c:s)n+=f.advance[(c<32||c>126?'?':c)-32];return n;
+  int n=0;size_t i=0;
+  while(i<s.size()){size_t j=i;unsigned int cp=nextCodepoint(s,j);n+=f.advance[glyphIndex(cp)];i=j;}
+  return n;
  }
  void type(int x,int y,const string&s,int col,const ink::Font&f,int limit=400){
-  for(unsigned char c:s){
-   int g=(c<32||c>126?'?':c)-32;
-   if(x+f.advance[g]>min(limit,w))break;
-   auto a=f.alpha+g*f.height*f.stride;
-   for(int j=0;j<f.height;j++)for(int i=0;i<f.stride;i++)if(*a++)pixel(x+i,y+j,col,a[-1]);
+  if(!ready())return;
+  const int maxX=min(limit,w);
+  const int c0=col&255,c1=(col>>8)&255,c2=(col>>16)&255;
+  size_t i=0;
+  while(i<s.size()){
+   size_t j=i;unsigned int cp=nextCodepoint(s,j);
+   int g=glyphIndex(cp);
+   if(x+f.advance[g]>maxX)break;
+   const u8 *a=f.alpha+g*f.height*f.stride;
+   for(int j2=0;j2<f.height;j2++){
+    const int py=y+j2;
+    if(py<0||py>=240){a+=f.stride;continue;}
+    for(int i2=0;i2<f.stride;i2++,a++){
+     const int al=*a;
+     if(!al)continue;
+     const int px=x+i2;
+     if(px<0||px>=w)continue;
+     u8 *d=fb.pixel(px,py);if(!d)continue;
+     if(al==255){d[0]=c0;d[1]=c1;d[2]=c2;}
+     else{
+      const int inv=255-al;
+      d[0]=(u8)(((c0*al+d[0]*inv+128)*257)>>16);
+      d[1]=(u8)(((c1*al+d[1]*inv+128)*257)>>16);
+      d[2]=(u8)(((c2*al+d[2]*inv+128)*257)>>16);
+     }
+    }
+   }
    x+=f.advance[g];
+   i=j;
   }
  }
  void label(int x,int y,const string&s,int col=white,int z=1){
@@ -37,6 +100,22 @@ struct Canvas{
   }
  }
 };
+// UTF-8 safe helpers: never split a multi-byte sequence when truncating or wrapping.
+static string utf8Prefix(const string &s,int maxChars){
+ size_t i=0;int n=0;
+ while(i<s.size()&&n<maxChars){size_t j=i;Canvas::nextCodepoint(s,j);i=j;++n;}
+ return s.substr(0,i);
+}
+static string utf8Line(const string &s,size_t &pos,int maxChars,int maxPx=370){
+ const size_t start=pos;int n=0,px=0;
+ while(pos<s.size()&&n<maxChars){
+  size_t j=pos;unsigned cp=Canvas::nextCodepoint(s,j);
+  const int adv=ink::small.advance[Canvas::glyphIndex(cp)];
+  if(px+adv>maxPx&&n>0)break;
+  px+=adv;pos=j;++n;
+ }
+ return s.substr(start,pos-start);
+}
 static void identity(Canvas &c,int x,int y){
  c.mark(x,y+3,14);c.type(x+22,y,"MANGA",white,ink::small);
  c.type(x+24+Canvas::width("MANGA"),y,"3DS",red,ink::small);

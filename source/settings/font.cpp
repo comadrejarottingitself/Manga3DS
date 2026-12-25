@@ -34,6 +34,7 @@
 #include "shared/text_wrap_utils.h"
 #include "ui/button_text_layout.h"
 #include "ui/text.h"
+#include "visual/nocturne_legacy_ui.h"
 #include "ui/touch_utils.h"
 
 namespace {
@@ -527,8 +528,7 @@ void FontMenu::draw() {
 #endif
   ts->SetScreen(ts->screenright);
   ts->ClearScreen();
-  gradient_utils::DrawToScreen(ts, color_mode ? (int)*color_mode : 0,
-                               ts->screenright, 320);
+  nocturne_legacy::field(ts,true,21);
 
   if (viewState == VIEW_TARGETS) {
     LayoutTargetFooterButtons(buttonprefs);
@@ -538,16 +538,18 @@ void FontMenu::draw() {
     const u8 start = getTargetPageStart();
     const u8 end = getTargetPageEnd();
     for (u8 i = start; i < end; i++) {
-      targetButtons[i]->Draw(i == targetSelected);
+      targetButtons[i]->DrawNocturne(ts->screenright,i==targetSelected);
     }
 
+    ts->SetTextColorOverride(nocturne_legacy::rgb(nocturne_legacy::Ivory));
     DrawPageIndicator(ts, getTargetCurrentPage(), getTargetPageCount());
 
     if (targetPage > 0)
-      buttonprev->Draw();
-    buttonprefs->Draw();
+      buttonprev->DrawNocturne(ts->screenright);
+    buttonprefs->DrawNocturne(ts->screenright);
     if (targetPage + 1 < getTargetPageCount())
-      buttonnext->Draw();
+      buttonnext->DrawNocturne(ts->screenright);
+    nocturne_legacy::end(ts);
     dirty = false;
 #ifdef DSLIBRIS_DEBUG
     static int s_font_draw_end_budget = 24;
@@ -576,15 +578,17 @@ void FontMenu::draw() {
       (size_t)(draw_start + (page < filePageSizes.size() ? filePageSizes[page] : 0)),
       buttons.size());
   for (u16 i = draw_start; i < draw_end; i++)
-    buttons[i]->Draw(i == selected);
+    buttons[i]->DrawNocturne(ts->screenright,i==selected);
 
+  ts->SetTextColorOverride(nocturne_legacy::rgb(nocturne_legacy::Ivory));
   DrawPageIndicator(ts, GetCurrentPage(), GetPageCount());
 
   if (page > 0)
-    buttonprev->Draw();
-  buttonprefs->Draw();
+    buttonprev->DrawNocturne(ts->screenright);
+  buttonprefs->DrawNocturne(ts->screenright);
   if (page < GetPageCount() - 1)
-    buttonnext->Draw();
+    buttonnext->DrawNocturne(ts->screenright);
+  nocturne_legacy::end(ts);
   dirty = false;
 #ifdef DSLIBRIS_DEBUG
   static int s_font_draw_end_budget2 = 24;

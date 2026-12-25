@@ -64,6 +64,7 @@ private:
   int TextWidthFor(int box_w) const;
 
   UiButtonIconId ResolveIcon() const;
+  void DrawInternal(u16 *fb,bool highlight,bool nocturne);
 
 public:
   Button();
@@ -100,6 +101,7 @@ public:
   inline bool IsEnabled() const { return enabled; };
   inline void SetStyle(int astyle) { style = astyle; };
   void Draw(u16 *fb, bool highlight = false);
+  void DrawNocturne(u16 *fb,bool highlight=false);
   inline void Draw(bool highlight = false) { Draw(ts->GetScreen(), highlight); }
   void Move(u16 x, u16 y);
   void Resize(u16 x, u16 y);

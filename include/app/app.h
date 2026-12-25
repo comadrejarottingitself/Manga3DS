@@ -74,6 +74,7 @@ https://github.com/rhaleblian/dslibris
 #include "app/frame_input.h"
 #include "app/app_mode.h"
 #include "app/key_map.h"
+#include "shared/reading_mode_utils.h"
 
 class Book;
 class Prefs;
@@ -176,6 +177,8 @@ public:
   void ResetBrowserMarquee();
   void PrefsDraw();
   void PrefsHandleEvent(const FrameInput &input);
+  void PrefsControlsDraw();
+  bool PrefsControlsHandleEvent(const FrameInput &input);
   void PersistPrefs();
   void RunFontMenuFrame(const FrameInput &input);
   void RunBookmarksMenuFrame(const FrameInput &input);
@@ -209,6 +212,7 @@ public:
   void TickReaderGlyphPrewarm(const FrameInput &input);
   void HandleEventInOpening(const FrameInput &input);
   u8 OpenBook();
+  bool TransitionChapter15();
   void ToggleBookmark();
   void MarkBookLayoutDirty();
   void ShowCurrentBookView();
@@ -297,10 +301,26 @@ public:
   void PrefsRefreshButtonFontItalic();
   void PrefsRefreshButtonFontBoldItalic();
   void ShowSettingsView(bool from_book = false);
+  // Opens the existing custom reader controls submenu. The caller decides
+  // where START returns: legacy Settings (Prefs) or Manga3DS Settings (Browser).
+  void ShowControlsView(AppMode return_mode = AppMode::Prefs);
+  void CloseControlsView();
   inline bool IsBookSettingsContext() const { return nav_.prefs.from_book; }
   void DrawBottomGradientBackground();
   void DrawTopGradientBackground();
   void SetOrientation(u8 new_orientation);
+  // R09C-BOOKVIEW: apply one of the three reading modes, persist it, and keep
+  // the Browser copy of the options in sync. Callers mark the book layout
+  // dirty when a reading view is active.
+  void ApplyReadingMode(reading_mode_utils::Mode mode);
+  // R09B-BOOKVIEW: always cycles Normal -> Horizontal -> Book View, with or
+  // without an open book, and persists the selection. Book View applies only
+  // to CBZ books (online providers included); other formats stay normal.
+  void CycleReadingMode();
+  // True when the current context can show Book View now. General settings
+  // and the library always return true so the preference can be chosen
+  // before opening a manga.
+  bool BookViewSupported() const;
   void SetHandedness(u8 portrait_orientation_value);
   void ApplyRenderOrientation(u8 new_orientation);
   void ShowFontView(AppMode app_mode);
@@ -332,6 +352,11 @@ private:
     bool view_dirty;
     bool from_book;
     bool layout_notice_pending;
+    AppMode controls_return_mode;
+
+    PrefsViewState()
+        : selected_index(0), view_dirty(false), from_book(false),
+          layout_notice_pending(false), controls_return_mode(AppMode::Prefs) {}
   };
 
   struct OpeningState

@@ -25,7 +25,7 @@ bool ReadCbzArchiveEntryBytes(const std::string &, const CbzPageEntry &,
   return false;
 }
 bool DecodeCbzPageImage(const std::vector<unsigned char> &, int, int, int,
-                        CbzDecodedPage *) { return false; }
+                        CbzDecodedPage *, bool) { return false; }
 bool ScaleCbzBitmap(const CbzBitmap &, int, int, bool, CbzBitmap *) {
   return false;
 }
@@ -98,7 +98,8 @@ int main() {
     entries[0].normalized_path = chapter;
     auto *w = state.worker;
     w->compressed_only = true;
-    w->job_entries = &entries;
+    w->job_entry = entries.front();
+    std::vector<CbzPageEntry>().swap(entries);
     w->job_page_index = 0;
     w->job_pending = true;
     w->job_submitted = true;

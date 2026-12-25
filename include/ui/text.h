@@ -91,6 +91,7 @@ public:
   int LogicalHeight() const;
 
   bool IsWideTopScreenCapable();
+  int MangaModel() const {return manga_model_;}
   bool SetTopScreenWideMode(bool wide);
   bool IsWideTopScreenActive() const { return wide_top_pixels_ != nullptr; }
   // Fixed-layout blits keep logical coordinates; only this packed surface has
@@ -202,6 +203,7 @@ private:
   framebuffer_blit_utils::DirtyRect wide_top_ui_dirty_;
   bool wide_top_valid_;
   int wide_top_capable_;
+  int manga_model_=255;
   FontManager *fm;
   TextRenderer *tr;
 

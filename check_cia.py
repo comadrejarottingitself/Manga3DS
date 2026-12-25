@@ -7,6 +7,9 @@ def verify(d):
  if header!=0x2020 or not size or len(d)<align(start+tmd)+size:raise ValueError('CIA incompleta')
  sig=struct.unpack_from('>I',d,start)[0]
  base=start+{0x10004:0x140,0x10003:0x240,0x10005:0x80}[sig]
+ version=struct.unpack_from('>H',d,base+0x9c)[0]
+ if version!=35:raise ValueError('TMD incorrecta '+str(version))
+ print('TMD',version)
  tid=d[base+76:base+84].hex().upper()
  if tid!='000400000F4A7300':raise ValueError('Title ID inesperado '+tid)
  offset=align(start+tmd)

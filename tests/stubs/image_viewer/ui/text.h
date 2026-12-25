@@ -27,7 +27,18 @@ public:
   bool screenright_dirty = false;
   uint64_t screenright_cache_generation = 0;
   void MarkScreenDirtyRect(u16 *, int, int, int, int) {}
-  void FillRect(u16, u16, u16, u16, u16) {}
+  bool test_pixel_writes=false,text_color_override=false;
+  u16 override_color=0;
+  void SetTextColorOverride(u16 c){text_color_override=true;override_color=c;}
+  void ClearTextColorOverride(){text_color_override=false;}
+  int LogicalWidth() const{return LogicalWidthFor(screen==screenleft);}
+  int LogicalHeight() const{return LogicalHeightFor(screen==screenleft);}
+  void FillRect(u16 xl,u16 yl,u16 xh,u16 yh,u16 c){
+    if(!test_pixel_writes)return;
+    const int w=LogicalWidth(),h=LogicalHeight();
+    for(int y=yl;y<std::min((int)yh,h);y++)
+      for(int x=xl;x<std::min((int)xh,w);x++)screen[y*BufferStride()+x]=c;
+  }
   u8 orientation = 0;
   int pixelsize = 14, style = 0, x = 0, y = 0;
   int GetPixelSize() const {

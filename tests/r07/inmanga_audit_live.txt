@@ -1,0 +1,110 @@
+== SEARCH ==
+'Berserk'                          status=200 bytes=2669 links=1 imgs=1 empty=False curl=
+     /ver/manga/Berserk/5cc13fca-2e10-41e7-bbca-d70353d6a55a
+"JoJo's Bizarre Adventure"         status=200 bytes=2728 links=1 imgs=1 empty=False curl=
+     /ver/manga/JoJo-s-Bizarre-Adventure/647ab58c-7c00-4889-acfd-03cd678c6b33
+'Fate/stay night'                  status=200 bytes=7821 links=3 imgs=3 empty=False curl=
+     /ver/manga/Fate-Stay-night-Comic-Battle/93559164-0e45-4f4c-beca-9d440ea5dede
+     /ver/manga/Fate-stay-night-Heavens-Feel/b39a1bf6-c80d-4e9b-8c25-ca250fd10cc9
+'Re:Zero'                          status=200 bytes=7955 links=3 imgs=3 empty=False curl=
+     /ver/manga/Re-Zero-Kara-Hajimeru-Isekai-Seikatsu-Official-Anthology/f8d15aa7-2f3b-477f-a388-2304f8cfb0f7
+     /ver/manga/Re-Zero-kara-Hajimeru-Isekai-Seikatsu-Dai-2-Shou-Yashiki-no-Isshuukan-hen/834b0816-eee1-434a-8e55-ab98a0d84b13
+'Dr. Stone'                        status=200 bytes=5170 links=2 imgs=2 empty=False curl=
+     /ver/manga/Dr-Stone/d9e47ba6-7dfc-401d-a21c-19326c2ea45f
+     /ver/manga/Dr-Stone-Reboot-Byakuya/f3b16aa1-c350-41d6-bb69-d0862a25591d
+'Spy x Family'                     status=200 bytes=440 links=0 imgs=0 empty=True curl=
+'Hunter x Hunter'                  status=200 bytes=2693 links=1 imgs=1 empty=False curl=
+     /ver/manga/Hunter-X-Hunter/e33aa40a-421e-4428-93d8-abbe8a52de3f
+'Kaguya-sama'                      status=200 bytes=440 links=0 imgs=0 empty=True curl=
+'corazon'                          status=200 bytes=440 links=0 imgs=0 empty=True curl=
+'corazón'                          status=200 bytes=440 links=0 imgs=0 empty=True curl=
+'niño'                             status=200 bytes=440 links=0 imgs=0 empty=True curl=
+'Pokémon'                          status=200 bytes=7818 links=3 imgs=3 empty=False curl=
+     /ver/manga/Pok%C3%A9mon-Mundo-Misterioso-El-Equipo-de-Rescate-de-Ginji/29551a87-630c-474f-a736-66ea6caa0300
+     /ver/manga/Pok%C3%A9mon-Ranger/a2596fb6-b1da-464d-bbe4-b63c2af6886f
+'100%'                             status=200 bytes=10155 links=4 imgs=4 empty=False curl=
+     /ver/manga/100-Gokuama-Kareshi/e029a9af-5417-40fb-85de-c487c5fd33dc
+     /ver/manga/100-no-Kimi-e/e88f8473-3a63-40d9-819c-13df02a879f0
+'a+b'                              status=200 bytes=2656 links=1 imgs=1 empty=False curl=
+     /ver/manga/A-B/dd91cc96-0f8f-4e59-bd2f-e8876c457d7b
+'no existe xyz 123456789'          status=200 bytes=440 links=0 imgs=0 empty=True curl=
+'   '                              status=200 bytes=25162 links=10 imgs=10 empty=False curl=
+     /ver/manga/Aoi-Hikaru-ga-Chikyuu-ni-Itakoro/10ff6ce9-9059-4294-9a67-20222910f4d2
+     /ver/manga/Bungaku-Shoujo-to-Ue-Kawaku-Yuurei/79808e5e-3ba6-4a64-99fe-2b6ada6d5b45
+<vacio>                            status=200 bytes=25162 links=10 imgs=10 empty=False
+== SERIES / COVER / CHAPTERS / PAGES ==
+[Berserk] page status=200 bytes=24077 cdn_cover=True og=https://assets.intomanga.com/thumbnails/manga/Berserk/5cc13fca-2e10-41e7-bbca-d70353d6a55a tls=0.053s total=0.426s
+  cover https://cdn1.intomanga.com/i/m/5cc13fca-2e10-41e7-bbca-d70353d6a55a/t/o/5cc13fca-2e10-41e7 status=200 type=image/jpeg bytes=94498 sig=ffd8ffe0
+  chapters status=200 bytes=154233 n=387 first=['345', '100', '101'] last=['384', '385', '386'] sorted=False dups=0 weird=['356-2']
+  ch '' friendly='1' page=200/21065 mid=True cid=True controls=200/102666 pages=92
+  ch '' friendly='386' page=200/21095 mid=True cid=True controls=200/71436 pages=23
+  ch '' friendly='294' page=200/21095 mid=True cid=True controls=200/70528 pages=21
+[One Piece] page status=200 bytes=24025 cdn_cover=True og=https://assets.intomanga.com/thumbnails/manga/One-Piece/dfc7ecb5-e9b3-4aa5-a61b-a498993cd935 tls=0.049s total=0.426s
+  cover https://cdn1.intomanga.com/i/m/dfc7ecb5-e9b3-4aa5-a61b-a498993cd935/t/o/dfc7ecb5-e9b3-4aa5 status=200 type=image/jpeg bytes=96261 sig=ffd8ffe1
+  chapters status=200 bytes=483643 n=1204 first=['1', '10', '11'] last=['1200', '1201', '1202'] sorted=False dups=0 weird=['912-5', '913-5']
+  ch '' friendly='1' page=200/21129 mid=True cid=True controls=200/196801 pages=56
+  ch '' friendly='1202' page=200/21216 mid=True cid=True controls=200/179116 pages=17
+  ch '' friendly='615' page=200/21159 mid=True cid=True controls=200/179533 pages=18
+[Naruto] page status=200 bytes=23949 cdn_cover=True og=https://assets.intomanga.com/thumbnails/manga/Boruto-Naruto-The-Movie-Special-Gaiden/8cd3c9d8-ce37-45d2-a738-aeeb2fd29d07 tls=0.046s total=0.474s
+  cover https://cdn1.intomanga.com/i/m/8cd3c9d8-ce37-45d2-a738-aeeb2fd29d07/t/o/8cd3c9d8-ce37-45d2 status=200 type=image/jpeg bytes=189726 sig=ffd8ffe0
+  chapters status=200 bytes=485 n=1 first=['1'] last=['1'] sorted=True dups=0 weird=[]
+  ch '' friendly='1' page=200/22115 mid=True cid=True controls=200/18162 pages=18
+== IMAGE SAMPLES ==
+Berserk ch first status=200 type=image/jpeg bytes=363568 redir=0 tls=0.098 total=0.169 sig=ffd8ffe000104a4649460001
+    .webp: status=404 type=image/webp bytes=15
+    .png: status=404 type=image/png bytes=15
+Berserk ch last  status=200 type=image/jpeg bytes=569552 redir=0 tls=0.046 total=0.133 sig=ffd8ffe000104a4649460001
+    .webp: status=404 type=image/webp bytes=15
+    .png: status=404 type=image/png bytes=15
+Berserk ch first status=200 type=image/jpg bytes=223908 redir=0 tls=0.056 total=0.114 sig=524946469c6a030057454250
+    .webp: status=404 type=image/webp bytes=15
+    .png: status=404 type=image/png bytes=15
+Berserk ch last  status=200 type=image/jpg bytes=1213504 redir=0 tls=0.051 total=0.200 sig=524946463884120057454250
+    .webp: status=404 type=image/webp bytes=15
+    .png: status=404 type=image/png bytes=15
+Berserk ch first status=200 type=image/jpeg bytes=254819 redir=0 tls=0.045 total=0.109 sig=ffd8ffe000104a4649460001
+    .webp: status=404 type=image/webp bytes=15
+    .png: status=404 type=image/png bytes=15
+Berserk ch last  status=200 type=image/jpeg bytes=65327 redir=0 tls=0.054 total=0.095 sig=ffd8ffe000104a4649460001
+    .webp: status=404 type=image/webp bytes=15
+    .png: status=404 type=image/png bytes=15
+One Piece ch first status=404 type=image/jpeg bytes=15 redir=0 tls=0.048 total=0.071 sig=4173736574206e6f7420666f
+    .webp: status=404 type=image/webp bytes=15
+    .png: status=404 type=image/png bytes=15
+One Piece ch last  status=404 type=image/jpeg bytes=15 redir=0 tls=0.049 total=0.073 sig=4173736574206e6f7420666f
+    .webp: status=404 type=image/webp bytes=15
+    .png: status=404 type=image/png bytes=15
+One Piece ch first status=200 type=image/jpg bytes=296406 redir=0 tls=0.055 total=0.118 sig=52494646ce85040057454250
+    .webp: status=404 type=image/webp bytes=15
+    .png: status=404 type=image/png bytes=15
+One Piece ch last  status=200 type=image/jpg bytes=663356 redir=0 tls=0.047 total=0.149 sig=52494646341f0a0057454250
+    .webp: status=404 type=image/webp bytes=15
+    .png: status=404 type=image/png bytes=15
+One Piece ch first status=404 type=image/jpeg bytes=15 redir=0 tls=0.048 total=0.348 sig=4173736574206e6f7420666f
+    .webp: status=404 type=image/webp bytes=15
+    .png: status=404 type=image/png bytes=15
+One Piece ch last  status=404 type=image/jpeg bytes=15 redir=0 tls=0.048 total=0.163 sig=4173736574206e6f7420666f
+    .webp: status=404 type=image/webp bytes=15
+    .png: status=404 type=image/png bytes=15
+Naruto ch first status=200 type=image/jpeg bytes=142637 redir=0 tls=0.044 total=0.620 sig=ffd8ffe000104a4649460001
+    .webp: status=404 type=image/webp bytes=15
+    .png: status=404 type=image/png bytes=15
+Naruto ch last  status=200 type=image/jpeg bytes=261408 redir=0 tls=0.047 total=0.786 sig=ffd8ffe000104a4649460001
+    .webp: status=404 type=image/webp bytes=15
+    .png: status=404 type=image/png bytes=15
+== FULL IMAGE SCAN (first tested chapter) ==
+  pages=92 bad=0 total_bytes=47183167 min=71437 max=1162518 types={'image/jpeg': 92} dims={(1132, 1400): 1, (379, 1400): 1, (961, 1400): 3, (944, 1400): 2, (935, 1400): 1, (939, 1400): 1, (1871, 1400): 1, (918, 1400): 3, (947, 1400): 2, (922, 1400): 2, (943, 1400): 3, (929, 1400): 2, (921, 1400): 9, (949, 1400): 4, (920, 1400): 2, (1865, 1400): 1, (925, 1400): 3, (942, 1400): 2, (952, 1400): 4, (924, 1400): 2, (923, 1400): 3, (956, 1400): 2, (931, 1400): 2, (927, 1400): 10, (941, 1400): 1, (928, 1400): 5, (950, 1400): 4, (926, 1400): 5, (945, 1400): 3, (1875, 1400): 1, (953, 1400): 1, (951, 1400): 3, (1863, 1400): 1, (946, 1400): 1, (948, 1400): 1}
+== TLS / REDIRECT / HEADERS ==
+https://inmanga.com status=200 final=https://inmanga.com/ redir=0 dns=0.003 conn=0.016 tls=0.049 total=0.451 verify=0 err=
+https://www.inmanga.com status=301 final=https://www.inmanga.com/ redir=0 dns=0.022 conn=0.035 tls=0.067 total=0.368 verify=0 err=
+https://cdn1.intomanga.com status=404 final=https://cdn1.intomanga.com/ redir=0 dns=0.002 conn=0.014 tls=0.044 total=0.347 verify=0 err=
+redirect http://inmanga.com/ status=301 final=http://inmanga.com/ redir=0 err=
+redirect http://cdn1.intomanga.com/ status=301 final=http://cdn1.intomanga.com/ redir=0 err=
+redirect https://inmanga.com status=200 final=https://inmanga.com/ redir=0 err=
+TLS1.2 inmanga.com status=200 tls=0.069 verify=0 err=
+  openssl: CONNECTION ESTABLISHED | Protocol version: TLSv1.2 | Ciphersuite: ECDHE-ECDSA-CHACHA20-POLY1305 | Peer certificate: CN = inmanga.com | Hash used: SHA256 | Signature type: ECDSA | Verification: OK | Supported Elliptic Curve Point Formats: uncompressed | Server Temp Key: X25519, 253 bits | DONE
+TLS1.2 cdn1.intomanga.com status=404 tls=0.070 verify=0 err=
+  openssl: CONNECTION ESTABLISHED | Protocol version: TLSv1.2 | Ciphersuite: ECDHE-ECDSA-CHACHA20-POLY1305 | Peer certificate: CN = intomanga.com | Hash used: SHA256 | Signature type: ECDSA | Verification: OK | Supported Elliptic Curve Point Formats: uncompressed | Server Temp Key: X25519, 253 bits | DONE
+== OTHER PROVIDERS AFTER INMANGA CALLS ==
+mangakatana.com status= 200 bytes= 86657 final= https://mangakatana.com/page/1?search=Berserk&search_by=m_name err= 
+mangapill.com status= 200 bytes= 51475 final= https://mangapill.com/search?q=Berserk err= 

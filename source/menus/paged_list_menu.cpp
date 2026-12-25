@@ -16,6 +16,7 @@
 #include "book/book.h"
 #include "book/book_renderer.h"
 #include "ui/button.h"
+#include "visual/nocturne_legacy_ui.h"
 #include "ui/button_text_layout.h"
 #include "shared/text_wrap_utils.h"
 #include "ui/gradient_utils.h"
@@ -189,8 +190,7 @@ void PagedListMenu::Draw() {
   int savedColorMode = ts->GetColorMode();
   ts->SetScreen(ts->screenright);
   ts->ClearScreen();
-  gradient_utils::DrawToScreen(ts, color_mode ? (int)*color_mode : 0,
-                               ts->screenright, 320);
+  nocturne_legacy::field(ts,true,21);
 
   ts->SetPen(LIST_HEADER_X, LIST_HEADER_Y);
   ts->PrintString(header_title.c_str());
@@ -209,7 +209,7 @@ void PagedListMenu::Draw() {
   }
 #endif
   for (u16 i = start; i < end; i++) {
-    buttons[i]->Draw(i == selected);
+    buttons[i]->DrawNocturne(ts->screenright,i==selected);
   }
 
   // The page indicator sits in the header, right-aligned, so it never shares
@@ -221,6 +221,7 @@ void PagedListMenu::Draw() {
   const int saved_margin_right = ts->margin.right;
   ts->SetAutoWrapEnabled(false);
   ts->margin.right = 0;
+  ts->SetTextColorOverride(nocturne_legacy::rgb(nocturne_legacy::Ivory));
   ts->SetPen(std::max(LIST_HEADER_X, LIST_ROW_X + LIST_ROW_W - ts->GetStringAdvance(label)),
              LIST_HEADER_Y);
   ts->PrintString(label);
@@ -229,11 +230,12 @@ void PagedListMenu::Draw() {
 
   LayoutFooterButtons();
   if (page > 0)
-    buttonprev->Draw();
-  buttonprefs->Draw();
+    buttonprev->DrawNocturne(ts->screenright);
+  buttonprefs->DrawNocturne(ts->screenright);
   if (page < GetPageCount() - 1)
-    buttonnext->Draw();
+    buttonnext->DrawNocturne(ts->screenright);
 
+  nocturne_legacy::end(ts);
   ts->SetColorMode(savedColorMode);
   dirty = false;
 #ifdef DSLIBRIS_DEBUG

@@ -41,9 +41,8 @@ int tick15(){
  if(!legacyParent15.empty()){
   if(!pass.edge)return 0;
   string html;cancel=false;
-  display("Buscando capitulos",{},0,"B  Cancelar",nameOf(legacyParent15));
   if(a.net.get(legacyParent15,html)){
-   auto index=links(html,base(legacyParent15),legacyParent15);
+   auto index=fetchChapters(a.net,legacyParent15,html);
    for(size_t i=0;i<index.size();++i){
     if(filename(legacyParent15,index[i])!=shown.file)continue;
     session.parent=legacyParent15;session.pos=(int)i;session.chapters=index;
@@ -61,6 +60,8 @@ int tick15(){
  bool online=starts(shown.file,"Online - ");
  string url,html;
  int dir=direction16(shown.page,shown.count);
+ // Starting a chapter must not fetch the chapter just left over the same link.
+ if(!step && dir<0)dir=0;
  int target=session.pos+dir;
  bool near=dir&&target>=0&&target<(int)session.chapters.size();
  // A forward approach takes priority over an old backward transfer.
@@ -85,12 +86,20 @@ int tick15(){
   }
  }
  if(updated){
+  if(a.indexReady){
+   a.indexReady=false;List list;list.swap(a.indexPages);
+   if(!list.empty()&&list.size()<=policy::kMaxPages){
+    a.prepared=url;a.urls=move(list);a.stamp=osGetTime();
+    a.images16.clear();a.cursor=0;a.imageUrl.clear();
+    a.reverse=session.pos>0&&session.chapters[session.pos-1]==url;
+   }
+  }
   if(url==a.imageUrl){
    if(!html.empty())a.images16[url].swap(html);
   }else if(url==session.parent){
-   if(!html.empty())expand15(links(html,base(url),url));
+   if(!html.empty())expand15(fetchChapters(a.net,url,html));
   }else if(!html.empty()){
-   auto list=pages(move(html),base(url));
+   auto list=fetchPages(a.net,url,html);
    if(!list.empty()&&list.size()<=policy::kMaxPages){
     a.prepared=url;a.urls=move(list);a.stamp=osGetTime();
     a.images16.clear();a.cursor=0;a.imageUrl.clear();
@@ -116,10 +125,10 @@ int tick15(){
   }
   return 0;
  }
- cancel=false;a.cancelRequest();
+ cancel=false;
  if(session.single){
-  display("Buscando capitulos",{},0,"B  Cancelar",nameOf(session.parent));
-  if(!a.net.get(session.parent,html)||!expand15(links(html,base(session.parent),session.parent))){
+  a.cancelRequest();
+  if(!a.net.get(session.parent,html)||!expand15(fetchChapters(a.net,session.parent,html))){
    if(!cancel)notice("No se pudo identificar el capitulo.");
    cancel=false;return -1;
   }
@@ -131,32 +140,51 @@ int tick15(){
  const string next=session.chapters[dest];
  string file=filename(session.parent,next);
  if(exists(file)){
-  remember(file,session.parent);autoTarget15=file;
+  a.cancelRequest();
+  remember(file,session.parent,next);autoTarget15=file;
   audit19::eventf("neighbor_local_open",shown.page,"file_id=%08x reason=downloaded",audit19::urlId(file));
  }else{
-  display("Cap. "+num(next),{},0,"B  Cancelar",nameOf(session.parent));
   List urls;
   const bool fromPrepared=a.prepared==next&&osGetTime()-a.stamp<300000;
   if(fromPrepared)urls=move(a.urls);
   else if(session.lastChapter==next&&osGetTime()-session.fetchedAt<90000){urls=session.lastPages;audit19::eventf("neighbor_index",0,"source=session pages=%d",(int)urls.size());}
-  if(urls.empty()&&a.net.get(next,html))urls=pages(move(html),base(next));
+  if(urls.empty()){
+   a.cancelRequest();
+   if(a.net.get(next,html))urls=fetchPages(a.net,next,html);
+  }
   if(urls.empty()||urls.size()>policy::kMaxPages){
-   if(!cancel){audit19::eventf("neighbor_failure",0,"reason=%s",urls.empty()?"no_pages":"too_many_pages");notice("No se pudo abrir el capitulo.");}
+   a.cancelRequest();
+   if(!cancel){audit19::eventf("neighbor_failure",0,"reason=%s",urls.empty()?"no_pages":"too_many_pages");}
    cancel=false;return -1;
   }
   session.lastChapter=next;session.lastPages=urls;session.fetchedAt=osGetTime();
   file="Online - "+file;
   manga_online::Prepare(file,next,urls);
   int hits=0;
+  bool adopted=false;
+  const string targetUrl=step>0?urls.front():urls.back();
+  if(fromPrepared&&a.handle&&a.prepared==next&&a.imageUrl==targetUrl&&a.active==targetUrl){
+   manga_online::AdoptedTransferSource src;
+   src.transferId=a.transferId;src.url=a.imageUrl;src.referer=next;src.started=a.started;
+   src.multi=a.multi;src.handle=a.handle;src.body.swap(a.body);
+   if(manga_online::AdoptTransfer(src)){
+    a.multi=nullptr;a.handle=nullptr;a.active.clear();a.imageUrl.clear();a.body.clear();
+    adopted=true;
+    audit19::prediction("image_adopted",step>0?0:(int)urls.size()-1,audit19::urlId(src.url),"inflight",-1,-1,0,src.transferId);
+   }else a.body.swap(src.body);
+  }
   if(a.prepared==next)for(auto &item:a.images16){
-   if(manga_online::Prime15(next,item.first,item.second)){++hits;audit19::eventf("neighbor_cached",0,"url_id=%08x bytes=%lu",audit19::urlId(item.first),(unsigned long)item.second.size());}
+   const size_t bytes=item.second.size();
+   if(manga_online::Prime15(next,item.first,std::move(item.second))){++hits;audit19::eventf("neighbor_cached",0,"url_id=%08x bytes=%lu",audit19::urlId(item.first),(unsigned long)bytes);}
    string().swap(item.second);
   }
+  a.clear();
   metric(("neighbor_hits_"+to_string(hits)).c_str(),next,osGetTime());
   autoTarget15=string(manga_online::Folder())+"/"+file;
-  audit19::chapter(step>0?"next_chapter":"prev_chapter",step,session.pos,dest,shown.page,audit19::urlId(next),osGetTime()-navStart,("prepared="+to_string(fromPrepared?1:0)+" hits="+to_string(hits)).c_str());
+  audit19::chapter(step>0?"next_chapter":"prev_chapter",step,session.pos,dest,shown.page,audit19::urlId(next),osGetTime()-navStart,("prepared="+to_string(fromPrepared?1:0)+" hits="+to_string(hits)+" adopted="+to_string(adopted?1:0)).c_str());
  }
  audit19::begin(step>0?"neighbor_next":"neighbor_prev");
+ pass.from=session.pos;
  session.pos=dest;session.direct=false;session.single=false;
  pass.fast16=true;pass.entry=step;pass.restoreZoom=pass.zoom;pass.enabled=false;
  return 1;

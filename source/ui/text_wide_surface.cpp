@@ -12,6 +12,7 @@ bool Text::IsWideTopScreenCapable() {
     if (!R_FAILED(cfguInit())) {
       const Result result = CFGU_GetSystemModel(&model);
       cfguExit();
+      if (!R_FAILED(result) && model <= 5) manga_model_=model;
       if (!R_FAILED(result) && model <= 5 && model != CFG_MODEL_2DS)
         wide_top_capable_ = 1;
     }

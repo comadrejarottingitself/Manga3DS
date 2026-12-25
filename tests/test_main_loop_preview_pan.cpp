@@ -1,3 +1,5 @@
+#include "manga_reader_options.h"
+#include <cassert>
 #include "app/app.h"
 #include "app/main_loop_controller.h"
 #include <cstdio>
@@ -33,11 +35,26 @@ int main() {
                  idle.GetCurrentBook()->cache_pumps);
     return 1;
   }
+  App menu;
+  menu.reader_layout.orientation=1; // Legacy R01 right-handed setting
+  for(unsigned i=1;i<=3;++i){
+    g_main_loop_frames=0;
+    menu.SetMode(AppMode::Browser);
+    MainLoopController controller(menu);
+    controller.RunMainLoop();
+    assert(menu.reader_layout.orientation==(i%2 ? 2 : 0));
+    assert(menu.prefs->fixed_layout_wide_top_screen==bool(!(i%2)));
+  }
   std::puts("Main-loop preview pan passed: six pans, one background draw, HUD visible in every frame");
   return 0;
 }
 
-std::string MangaMenu(){std::abort();}
+std::string MangaMenu(){
+  auto &opt=manga_reader::options();
+  assert(opt.orientation!=1);
+  opt.rotate();opt.profile=opt.profile==1?0:1;opt.resolve();
+  return "";
+}
 void MangaOpenResult(int,const std::string&){std::abort();}
 namespace manga_online {
 const char* Folder(){return "manga-online:";}

@@ -1,0 +1,56 @@
+#!/usr/bin/env python3
+"""Private POLISH artifacts, exact versioned filenames and SHA256.
+Run in a completed build tree; no network, no SD writes, no publishing.
+"""
+from pathlib import Path
+import hashlib, shutil, tarfile, zipfile, sys
+root=Path(__file__).resolve().parents[1]
+out=Path(sys.argv[1]).resolve();out.mkdir(parents=True,exist_ok=True)
+version='0.2.0-R12-NOCTURNE-POLISH'
+base='Manga3DS-R12-NOCTURNE-POLISH'
+assert ('#define BUILD_NAME "'+version+'"') in (root/'include/app/version.h').read_text()
+assert (root/'Manga3DS.3dsx').open('rb').read(4)==b'3DSX'
+assert version.encode() in (root/'Manga3DS.elf').read_bytes()
+assert (root/'Manga3DS.cia').stat().st_size>1000000
+files={}
+for ext in ('cia','3dsx'):
+ src=root/f'Manga3DS.{ext}'; name=f'Manga3DS-{version}.{ext}'; dst=out/name; shutil.copyfile(src,dst);files[name]=dst
+sha=lambda p: hashlib.file_digest(p.open('rb'),'sha256').hexdigest()
+manifest=''.join(f'{sha(p)}  {name}\n' for name,p in files.items())
+manifest_path=out/'SHA256SUMS';manifest_path.write_text(manifest)
+for name in ['LEEME-R12-NOCTURNE-POLISH.txt','instalar-r12-nocturne-polish.sh','recoger-logs-r12-nocturne-polish.sh','R12-NOCTURNE-POLISH-AUDITORIA.md','R12-REBUILD-PROTECTED.sha256']:
+ p=root/name; assert p.is_file(),name; files[name]=p
+files['SHA256SUMS']=manifest_path
+for dirpart in ['auditoria-polish','docs/nocturne-polish']:
+ directory=root/dirpart
+ if directory.is_dir():
+  for p in directory.rglob('*'):
+   if p.is_file() and p.suffix.lower() not in ('.ppm','.raw','.rgb','.o','.elf','.bin','.exe'):
+    files[p.relative_to(root).as_posix()]=p
+pkg=out/(base+'-PRUEBA.zip')
+with zipfile.ZipFile(pkg,'w',zipfile.ZIP_DEFLATED,compresslevel=5) as z:
+ for name,p in files.items(): z.write(p,name)
+with zipfile.ZipFile(pkg) as z:
+ assert z.testzip() is None
+ for name in (f'Manga3DS-{version}.cia',f'Manga3DS-{version}.3dsx'):
+  assert hashlib.sha256(z.read(name)).hexdigest()==sha(out/name)
+ assert len([n for n in z.namelist() if n.endswith('.cia')])==1
+ assert len([n for n in z.namelist() if n.endswith('.3dsx')])==1
+archive=out/(base+'-source.tar.gz')
+excluded_roots={'build','dist','build-tests','.home-tools','.git','.agents','.codex','.aws','auditoria-rebuild','hardware-logs-r08f2','hardware-logs-r08f2b','logs-r08f2-20261224-131920'}
+excluded_exact={'Manga3DS.elf','Manga3DS.cia','Manga3DS.3dsx','Manga3DS.smdh','manga.su'}
+def keep(info):
+ parts=Path(info.name).parts[1:]
+ if not parts:return info
+ if parts[0] in excluded_roots or parts[0] in excluded_exact:return None
+ if len(parts)==1 and (parts[0].endswith('.tar.gz') or parts[0].endswith('.zip') or parts[0].endswith('.log')):return None
+ if parts[:3] in [('third_party','mupdf','build'),('third_party','djvulibre','build')]:return None
+ if any(p=='__pycache__' for p in parts) or info.name.endswith('.pyc'):return None
+ if parts[0] in ('docs','auditoria-polish') and info.name.endswith(('.ppm','.rgb','.raw','.o','.elf')):return None
+ return info
+with tarfile.open(archive,'w:gz',compresslevel=5) as t: t.add(root,arcname='R12-NOCTURNE-POLISH',filter=keep)
+with tarfile.open(archive) as t:
+ names=t.getnames(); required=['Makefile','source/manga.cpp','source/settings/app_prefs.cpp','include/app/version.h','include/visual/nocturne_v4_engine.h','compilar-r12-nocturne-polish.sh','pruebas-r12-nocturne-polish.sh','scripts/build_mupdf_minimal.sh','third_party/mupdf/Makelists','third_party/djvulibre/config.h','assets/cia/build-cia.rsf','R12-NOCTURNE-POLISH-AUDITORIA.md'];assert all('R12-NOCTURNE-POLISH/'+p in names for p in required)
+ assert 'R12-NOCTURNE-POLISH/Manga3DS.cia' not in names
+ print('Source members',len(names))
+for p in (out/f'Manga3DS-{version}.cia',out/f'Manga3DS-{version}.3dsx',pkg,archive):print(p.name,p.stat().st_size,sha(p))

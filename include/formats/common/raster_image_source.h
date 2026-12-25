@@ -11,6 +11,9 @@ struct Rgb8View {
   const unsigned char *samples;
   size_t byte_count;
   int width, height, stride, components;
+  int ink;
+  Rgb8View(const unsigned char *data=nullptr,size_t bytes=0,int w=0,int h=0,int pitch=0,int channels=0)
+      :samples(data),byte_count(bytes),width(w),height(h),stride(pitch),components(channels),ink(0){}
   bool Valid() const {
     return samples && width > 0 && height > 0 && components >= 1 &&
            components <= 4 && width <= INT_MAX / components &&

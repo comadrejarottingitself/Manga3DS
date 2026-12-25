@@ -25,7 +25,7 @@ bool ReadCbzArchiveEntryBytes(const std::string &, const CbzPageEntry &,
   return false;
 }
 bool DecodeCbzPageImage(const std::vector<unsigned char> &, int, int, int,
-                        CbzDecodedPage *) { return false; }
+                        CbzDecodedPage *, bool) { return false; }
 bool ScaleCbzBitmap(const CbzBitmap &, int, int, bool, CbzBitmap *) {
   return false;
 }
@@ -91,7 +91,7 @@ int main() {
     Book::CbzState state; state.is_new_3ds=true;state.archive_path="manga-online:/size.cbz";
     check(manga_online::Index(state.archive_path,&state.entries),"resize index");
     InitCbzWorker(&state); auto *w=state.worker;check(w!=nullptr,"resize worker");
-    w->compressed_only=true;w->job_entries=&state.entries;w->job_page_index=0;
+    w->compressed_only=true;w->job_entry=state.entries.front();w->job_page_index=0;
     w->job_submitted=true;__atomic_store_n(&w->job_pending,true,__ATOMIC_RELEASE);
     LightEvent_Signal(&w->submit_event);
     for(int i=0;i<500&&!statCount(stats,"/img/trickle-resize/p1.jpg");++i)
@@ -120,7 +120,8 @@ int main() {
     entries[0].normalized_path = chapter;
     auto *w = state.worker;
     w->compressed_only = true;
-    w->job_entries = &entries;
+    w->job_entry = entries.front();
+    std::vector<CbzPageEntry>().swap(entries);
     w->job_page_index = 0;
     w->job_pending = true;
     w->job_submitted = true;
@@ -150,7 +151,7 @@ int main() {
   check(hostFreeCount - free0 == 2, "cancelled worker freed both handles");
   audit19::flushAll();
   audit19::cancel("worker_release_done");
-  const std::string openLog = readFile("sdmc:/3ds/manga3ds/audit23.log");
+  const std::string openLog = readFile("sdmc:/3ds/manga3ds/r07.log");
   check(openLog.find("stage=worker_init") != std::string::npos &&
             openLog.find("stage=thread_attempt") != std::string::npos,
         "worker lifecycle telemetry");

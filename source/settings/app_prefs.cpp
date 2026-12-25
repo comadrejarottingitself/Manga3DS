@@ -12,6 +12,8 @@
 */
 
 #include "app/app.h"
+#include "shared/controls_menu_layout.h"
+#include "shared/controls_nav_utils.h"
 #include "shared/screen_dimensions.h"
 
 #include <algorithm>
@@ -44,8 +46,19 @@
 #include "settings/screen_idle_prefs_utils.h"
 #include "app/screen_idle_controller.h"
 #include "ui/text.h"
+#include "visual/nocturne_legacy_ui.h"
+#include "visual/nocturne_controls_ui.h"
 #include "ui/screen_layout_constants.h"
 #include "ui/text_limits.h"
+#include "manga_translations.h"
+#include "manga_audit19.h"
+#include "manga_reader_options.h"
+#include "shared/reading_mode_utils.h"
+
+namespace m3 {
+bool IsEnglishUI();
+locale::Lang UiLanguage();
+}
 
 static const int PREFS_LIBRARY_BTN_X = 130;
 static const int PREFS_LIBRARY_BTN_Y = 286;
@@ -326,7 +339,12 @@ static void CycleTextAlignSetting(App *app, Book *book, bool is_book_ctx) {
 }
 
 SettingsController::SettingsController(App &app)
-    : app_(app), go_to_page_dialog_(app), prefs_general_page_(0) {}
+    : app_(app), go_to_page_dialog_(app), prefs_general_page_(0),
+      controls_selected_(0), controls_scroll_offset_(0),
+      controls_rebind_(false),
+      controls_rebind_action_(-1), controls_conflict_(false),
+      controls_conflict_key_(reader_custom_bindings::PhysKey::KEY_NONE),
+      controls_conflict_with_(-1), controls_return_orientation_(orientation_utils::ORIENT_TURNED_LEFT) {}
 
 int SettingsController::EffectiveVisibleCount() const {
   const bool is_book_ctx = app_.IsBookSettingsContext();
@@ -396,6 +414,53 @@ void SettingsController::ShowSettingsView(bool from_book) {
   app_.MarkPrefsDirty();
 }
 
+// App's Text presenter converts logical RGB565 to the SDK's BGR8 targets.
+// Direct Canvas/boot console and reader settings share these physical screens.
+// Do not retain framebuffer pointers across a format change or buffer swap.
+static bool EnsureControlsFramebufferFormat() {
+  bool repaired=false;
+  if(gfxGetScreenFormat(GFX_TOP)!=GSP_BGR8_OES){gfxSetScreenFormat(GFX_TOP,GSP_BGR8_OES);repaired=true;}
+  if(gfxGetScreenFormat(GFX_BOTTOM)!=GSP_BGR8_OES){gfxSetScreenFormat(GFX_BOTTOM,GSP_BGR8_OES);repaired=true;}
+  const bool ready=gfxGetScreenFormat(GFX_TOP)==GSP_BGR8_OES&&gfxGetScreenFormat(GFX_BOTTOM)==GSP_BGR8_OES;
+  if(repaired||!ready)audit19::readerLog("controls_fb",-1,"top=%d bottom=%d ready=%d repaired=%d",(int)gfxGetScreenFormat(GFX_TOP),(int)gfxGetScreenFormat(GFX_BOTTOM),(int)ready,(int)repaired);
+  return ready;
+}
+void SettingsController::ShowControlsView() {
+  if(!EnsureControlsFramebufferFormat())return;
+  controls_return_orientation_=app_.render_orientation;
+  // UI-only orientation; reader_layout.orientation, handedness and prefs stay intact.
+  app_.ApplyRenderOrientation(orientation_utils::ORIENT_LANDSCAPE);
+  controls_selected_ = 0;
+  controls_scroll_offset_ = 0;
+  controls_rebind_ = false;
+  controls_rebind_action_ = -1;
+  controls_conflict_ = false;
+  controls_conflict_key_ = reader_custom_bindings::PhysKey::KEY_NONE;
+  controls_conflict_with_ = -1;
+  app_.SetMode(AppMode::PrefsControls);
+  app_.ts->SetScreen(app_.ts->screenright);
+  app_.MarkPrefsDirty();
+  // Paint both software surfaces before the first main-loop presentation.
+  ControlsDraw();
+}
+
+bool SettingsController::ControlsUp() {
+  if (controls_selected_ <= 0)
+    return false;
+  --controls_selected_;
+  app_.MarkPrefsDirty();
+  return true;
+}
+
+bool SettingsController::ControlsDown() {
+  if (controls_selected_ >= ControlsActionCount() - 1)
+    return false;
+  ++controls_selected_;
+  app_.MarkPrefsDirty();
+  return true;
+}
+
+
 void SettingsController::ToggleCurrentBookMobiLineWrapFix() {
   Book *book = app_.GetCurrentBook();
   if (!CurrentBookSupportsLineWrapFix(book, app_.IsBookSettingsContext()))
@@ -417,14 +482,16 @@ void SettingsController::PrefsInit() {
   const std::vector<std::string> labels{
       "style customization",
       "font configuration", "font size",    "extra line spacing",
-      "extra paragraph spacing", "reading orientation", "handedness",
+      "extra paragraph spacing", "reading mode", "handedness",
       "clock format",
       "time remaining", "reopen last book", "color mode", "library view",
       "circle pad pages", "library sort", "book information", "index", "bookmarks",
       "reset settings",
       "clear cache",        "publisher indent", "publisher spacing",
       "publisher sides", "search", "disable ebook images", "preload book data",
-      "text alignment", "controls (vertical)", "reading statistics"};
+      "publisher sides", "search", "disable ebook images", "preload book data",
+      "text alignment", "controls (vertical)", "reading statistics",
+      "custom controls"};
 
   for (int i = 0; i < PREFS_BUTTON_COUNT; i++) {
     app_.prefsButtons[i].Init(app_.ts.get());
@@ -464,7 +531,7 @@ void SettingsController::PrefsDraw() {
 
   ts->SetScreen(ts->screenright);
   ts->ClearScreen();
-  app_.DrawBottomGradientBackground();
+  nocturne_legacy::field(ts);
 
   u8 visibleCount = NormalizeVisibleCount(PrefsVisibleButtonCount());
   int selected_index = app_.GetPrefsSelectedIndex();
@@ -480,7 +547,7 @@ void SettingsController::PrefsDraw() {
     const int row_pitch = settings::PrefsRowPitch(visibleCount);
     app_.prefsButtons[button_id].Resize(230, row_pitch - 2);
     app_.prefsButtons[button_id].Move(5, slot * row_pitch);
-    app_.prefsButtons[button_id].Draw(ts->screenright,
+    app_.prefsButtons[button_id].DrawNocturne(ts->screenright,
                                       slot == app_.GetPrefsSelectedIndex());
   }
 
@@ -493,10 +560,10 @@ void SettingsController::PrefsDraw() {
   const bool general_paged = !book_ctx;
   if (book_ctx) {
     SyncLibraryButtonLayout(&app_.buttonprefs, false, true);
-    app_.buttonprefs.Draw(ts->screenright);
+    app_.buttonprefs.DrawNocturne(ts->screenright);
     button_prefs_library_.Move(screen_layout::kFooterMidX, screen_layout::kFooterY);
     button_prefs_library_.Resize(screen_layout::kFooterMidW, screen_layout::kFooterButtonH);
-    button_prefs_library_.Draw(ts->screenright);
+    button_prefs_library_.DrawNocturne(ts->screenright);
     if (has_submenu) {
       const int last_page =
           CurrentBookPrefsPageCount(app_.GetCurrentBook(), book_ctx) - 1;
@@ -504,29 +571,33 @@ void SettingsController::PrefsDraw() {
                                        ? (last_page > 1 ? "first" : "prev")
                                        : "next");
       button_prefs_page_nav_.Move(screen_layout::kFooterRightX, screen_layout::kFooterY);
-      button_prefs_page_nav_.Draw(ts->screenright);
+      button_prefs_page_nav_.DrawNocturne(ts->screenright);
     }
   } else if (general_paged) {
     SyncLibraryButtonLayout(&app_.buttonprefs, true, false);
-    app_.buttonprefs.Draw(ts->screenright);
+    app_.buttonprefs.DrawNocturne(ts->screenright);
     if (prefs_general_page_ == 0) {
       button_prefs_page_nav_.Label("next");
       button_prefs_page_nav_.Move(screen_layout::kFooterRightX, screen_layout::kFooterY);
-      button_prefs_page_nav_.Draw(ts->screenright);
+      button_prefs_page_nav_.DrawNocturne(ts->screenright);
     } else if (prefs_general_page_ >= 2) {
       button_prefs_page_nav_.Label("prev");
       button_prefs_page_nav_.Move(screen_layout::kFooterLeftX, screen_layout::kFooterY);
-      button_prefs_page_nav_.Draw(ts->screenright);
+      button_prefs_page_nav_.DrawNocturne(ts->screenright);
       if (prefs_general_page_ == 2)
-        button_prefs_page_next_.Draw(ts->screenright);
+        button_prefs_page_next_.DrawNocturne(ts->screenright);
     } else {
       button_prefs_page_nav_.Label("back");
       button_prefs_page_nav_.Move(screen_layout::kFooterLeftX, screen_layout::kFooterY);
-      button_prefs_page_nav_.Draw(ts->screenright);
+      button_prefs_page_nav_.DrawNocturne(ts->screenright);
     }
   }
 
-  ts->PrintSplash(ts->screenleft);
+  ts->SetScreen(ts->screenleft);ts->ClearScreen();
+  nocturne_legacy::field(ts,true,34);
+  ts->SetStyle(TEXT_STYLE_BROWSER);
+  ts->SetPen(16,25);ts->PrintString("Manga3DS / Nocturne");
+  nocturne_legacy::end(ts);
   if (app_.IsBookSettingsContext() && app_.IsPrefsLayoutNoticePending() &&
       app_.GetCurrentBook() && app_.BookNeedsRelayout(app_.GetCurrentBook())) {
     const u8 savedPixelSize = ts->GetPixelSize();
@@ -566,6 +637,7 @@ void SettingsController::PrefsDraw() {
     ts->SetPixelSize(savedPixelSize);
   }
 
+  nocturne_legacy::end(ts);
   ts->SetStyle(style);
   ts->SetColorMode(colorMode);
   ts->margin.bottom = savedBottomMargin;
@@ -786,6 +858,262 @@ void SettingsController::PrefsHandleTouch(const FrameInput &input) {
     PrefsDraw();
 }
 
+// Controls-only renderer and touch geometry. Native Text surface RGB565;
+// App::PresentIfDirty owns flush/swap and conversion to physical BGR8.
+// R09D's fixture extracts this marker through ControlsResetDefaults.
+#include "visual/nocturne_controls_ui.h"
+static int MeasurePrefixAdvance(const char *text, size_t bytes, void *context) {
+  return nocturne_controls::PrefixMeasure(text,bytes,context);
+}
+
+void SettingsController::ControlsDraw() {
+#ifdef __3DS__
+  if(!EnsureControlsFramebufferFormat())return;
+#endif
+  nocturne_controls::Model model;
+  model.lang=(int)m3::UiLanguage();
+  model.reader_orientation=app_.reader_layout.orientation;
+  model.selected=controls_selected_;
+  controls_scroll_offset_=nocturne_controls::ScrollFor(controls_selected_,controls_scroll_offset_);
+  model.first=controls_scroll_offset_;
+  model.bindings=reader_custom_bindings::CustomBindingsFromPrefs(app_.prefs.get());
+  model.rebind_action=controls_rebind_action_;
+  model.conflict_with=controls_conflict_with_;
+  model.conflict_key=controls_conflict_key_;
+  model.phase=controls_conflict_?nocturne_controls::Phase::Conflict:
+      controls_rebind_?nocturne_controls::Phase::Rebind:nocturne_controls::Phase::Normal;
+  nocturne_controls::Render(app_.ts.get(),model);
+  app_.SetPrefsDirty(false);
+}
+
+void SettingsController::ControlsResetDefaults() {
+  if (!app_.prefs)
+    return;
+  app_.prefs->ResetCtrlBindings();
+  app_.MarkPrefsDirty();
+}
+
+bool SettingsController::ControlsHandleEvent(const FrameInput &input) {
+  u32 keys = input.keys_down;
+  if (keys == 0)
+    return false;
+  // Explicit touch actions share the exact layout with ControlsDraw. Capture
+  // never treats the stylus as a physical key. Existing key semantics below
+  // (including B being bindable during capture) remain unchanged.
+  if(keys==KEY_TOUCH){
+    const auto phase=controls_conflict_?nocturne_controls::Phase::Conflict:
+        controls_rebind_?nocturne_controls::Phase::Rebind:nocturne_controls::Phase::Normal;
+    const auto target=nocturne_controls::Hit(phase,controls_scroll_offset_,input.touch_raw_x,input.touch_raw_y);
+    using TA=nocturne_controls::TouchAction;
+    switch(target.action){
+      case TA::Row: controls_selected_=target.index;app_.MarkPrefsDirty();return false;
+      case TA::Previous:case TA::Next:
+        controls_selected_=nocturne_controls::PageStep(controls_selected_,target.action==TA::Next);
+        app_.MarkPrefsDirty();return false;
+      case TA::Assign:case TA::Swap:keys=app_.key.a;break;
+      case TA::Reset:keys=app_.key.x;break;
+      case TA::Back:keys=app_.key.start;break;
+      case TA::Cancel:
+        if(controls_rebind_){controls_rebind_=false;controls_rebind_action_=-1;app_.MarkPrefsDirty();audit19::readerLog("controls_event",-1,"event=capture_cancel_touch selected=%d",controls_selected_);return false;}
+        keys=app_.key.b;break;
+      default:return false;
+    }
+  }
+  // Key capture and conflict detection refer to the actual reader layout,
+  // not the landscape orientation used only to draw this menu.
+  const bool reader_landscape=orientation_utils::IsLandscape(app_.reader_layout.orientation);
+  const auto reader_keys=nocturne_controls::ReaderKeys(app_.key,app_.reader_layout.orientation,KEY_L,KEY_R,KEY_ZL,KEY_ZR);
+  const bool turned_right =
+      orientation_utils::IsTurnedRight(app_.render_orientation);
+  const u32 up_keys = turned_right ? app_.key.ddown : app_.key.dup;
+  const u32 down_keys = turned_right ? app_.key.dup : app_.key.ddown;
+  // R09-OPT-FINAL: left/right also move through the action list (up/left
+  // previous, down/right next), with rotated directions kept consistent.
+  const u32 left_keys = turned_right ? app_.key.dright : app_.key.dleft;
+  const u32 right_keys = turned_right ? app_.key.dleft : app_.key.dright;
+  const int count =
+      (int)reader_custom_bindings::CustomReaderAction::COUNT;
+  Prefs *prefs = app_.prefs.get();
+
+  if (controls_conflict_) {
+    if (keys & app_.key.a) {
+      // Swap: the selected action takes the conflicting key; the other action
+      // takes the selected action's previous binding.
+      const reader_custom_bindings::CustomReaderAction self =
+          static_cast<reader_custom_bindings::CustomReaderAction>(
+              controls_selected_);
+      reader_custom_bindings::CustomBindings b =
+          reader_custom_bindings::CustomBindingsFromPrefs(prefs);
+      const reader_custom_bindings::PhysKey self_old =
+          b.keys[static_cast<unsigned>(self)];
+      const reader_custom_bindings::CustomReaderAction other =
+          static_cast<reader_custom_bindings::CustomReaderAction>(
+              controls_conflict_with_);
+      b.keys[static_cast<unsigned>(self)] = controls_conflict_key_;
+      const ReaderControls scheme_ctrl = BuildReaderControls(
+          SelectedControlScheme(app_.prefs.get(), reader_landscape), reader_landscape,
+          reader_keys);
+      reader_custom_bindings::PhysKey other_key =
+          self_old == reader_custom_bindings::PhysKey::KEY_NONE
+              ? reader_custom_bindings::SuggestedKey(other)
+              : self_old;
+      // The swapped key must not stay owned by the other action through a
+      // scheme default. If it would still collide, drop it and pick a free
+      // single key so the swap really frees the picked key.
+      if (other_key == controls_conflict_key_ ||
+          (other_key != reader_custom_bindings::PhysKey::KEY_NONE &&
+           reader_custom_bindings::ConflictingActionEffective(
+               b, scheme_ctrl, reader_keys, other, other_key) !=
+               reader_custom_bindings::CustomReaderAction::COUNT)) {
+        other_key = reader_custom_bindings::PhysKey::KEY_NONE;
+      }
+      if (other_key == reader_custom_bindings::PhysKey::KEY_NONE) {
+        for (unsigned k = 0;
+             k < static_cast<unsigned>(reader_custom_bindings::PhysKey::KEY_NONE);
+             ++k) {
+          const reader_custom_bindings::PhysKey cand =
+              static_cast<reader_custom_bindings::PhysKey>(k);
+          if (cand == controls_conflict_key_)
+            continue;
+          if (reader_custom_bindings::ConflictingActionEffective(
+                  b, scheme_ctrl, reader_keys, other, cand) ==
+              reader_custom_bindings::CustomReaderAction::COUNT) {
+            other_key = cand;
+            break;
+          }
+        }
+      }
+      b.keys[controls_conflict_with_] = other_key;
+      for (int i = 0; i < count; ++i)
+        prefs->SetCtrlBinding(
+            static_cast<reader_custom_bindings::CustomReaderAction>(i),
+            b.keys[i]);
+      controls_conflict_ = false;
+      controls_conflict_with_ = -1;
+      controls_conflict_key_ = reader_custom_bindings::PhysKey::KEY_NONE;
+      controls_rebind_ = false;
+      controls_rebind_action_ = -1;
+      audit19::readerLog("controls_event", -1,
+                         "event=swap selected=%d other=%d key=%d",
+                         controls_selected_, (int)self, (int)(other_key));
+      app_.MarkPrefsDirty();
+    } else if (keys & (app_.key.b | app_.key.select | app_.key.start)) {
+      controls_conflict_ = false;
+      controls_conflict_with_ = -1;
+      controls_conflict_key_ = reader_custom_bindings::PhysKey::KEY_NONE;
+      controls_rebind_ = false;
+      controls_rebind_action_ = -1;
+      audit19::readerLog("controls_event", -1, "event=cancel selected=%d",
+                         controls_selected_);
+      app_.MarkPrefsDirty();
+    }
+    return false;
+  }
+
+  if (controls_rebind_) {
+    const reader_custom_bindings::PhysKey picked =
+        reader_custom_bindings::PhysKeyFromMask(keys, reader_keys);
+    if (picked != reader_custom_bindings::PhysKey::KEY_NONE) {
+      const reader_custom_bindings::CustomReaderAction action =
+          static_cast<reader_custom_bindings::CustomReaderAction>(
+              controls_rebind_action_);
+      if (picked == prefs->CtrlBinding(action)) {
+        controls_rebind_ = false;
+        controls_rebind_action_ = -1;
+        audit19::readerLog("controls_event", -1,
+                           "event=unchanged selected=%d key=%d",
+                           controls_selected_, (int)picked);
+      } else {
+        const reader_custom_bindings::CustomBindings b =
+            reader_custom_bindings::CustomBindingsFromPrefs(prefs);
+        ReaderControls scheme_ctrl = BuildReaderControls(
+            SelectedControlScheme(app_.prefs.get(), reader_landscape), reader_landscape,
+            reader_keys);
+        const reader_custom_bindings::CustomReaderAction conflict =
+            reader_custom_bindings::ConflictingActionEffective(
+                b, scheme_ctrl, reader_keys, action, picked);
+        if (conflict != reader_custom_bindings::CustomReaderAction::COUNT) {
+          controls_conflict_ = true;
+          controls_conflict_key_ = picked;
+          controls_conflict_with_ = (int)conflict;
+          controls_rebind_ = false;
+          controls_rebind_action_ = -1;
+          audit19::readerLog("controls_event", -1,
+                             "event=conflict selected=%d other=%d key=%d",
+                             controls_selected_, (int)conflict, (int)picked);
+        } else {
+          prefs->SetCtrlBinding(action, picked);
+          controls_rebind_ = false;
+          controls_rebind_action_ = -1;
+          audit19::readerLog("controls_event", -1,
+                             "event=assign selected=%d key=%d",
+                             controls_selected_, (int)picked);
+        }
+      }
+      app_.MarkPrefsDirty();
+    }
+    return false;
+  }
+
+  // Navigation and rebind/reset mutate local state and request a redraw.
+  // Only START returns true, because the main loop interprets true as
+  // "close the controls submenu". Returning true from Up/Down used to close
+  // the menu on the first D-pad movement.
+  // Reassignment capture and conflict handling returned above, so the
+  // navigation keys below never steal a button during rebind.
+  const int step = controls_nav_utils::ResolveStep(
+      keys, up_keys, down_keys, left_keys, right_keys);
+  if (step == controls_nav_utils::STEP_PREV) {
+    if (ControlsUp())
+      audit19::readerLog("controls_event", -1,
+                         "event=move selected=%d dir=-1 source=lr",
+                         controls_selected_);
+    return false;
+  }
+  if (step == controls_nav_utils::STEP_NEXT) {
+    if (ControlsDown())
+      audit19::readerLog("controls_event", -1,
+                         "event=move selected=%d dir=1 source=lr",
+                         controls_selected_);
+    return false;
+  }
+  if (keys & (up_keys | down_keys | left_keys | right_keys))
+    return false;
+  if (keys & app_.key.x) {
+    ControlsResetDefaults();
+    audit19::readerLog("controls_event", -1, "event=reset selected=%d",
+                       controls_selected_);
+    return false;
+  }
+  if (keys & app_.key.a) {
+    controls_rebind_ = true;
+    controls_rebind_action_ = controls_selected_;
+    audit19::readerLog("controls_event", -1,
+                       "event=rebind_start selected=%d", controls_selected_);
+    app_.MarkPrefsDirty();
+    return false;
+  }
+  if (keys & (app_.key.x | app_.key.b | app_.key.y | app_.key.l | app_.key.r |
+              app_.key.select | app_.key.zl | app_.key.zr)) {
+    return false;
+  }
+  if (keys & app_.key.start) {
+    app_.prefs->RequestWrite();
+    app_.prefs->FlushPendingWrite(true);
+    audit19::readerLog("controls_event", -1, "event=close selected=%d",
+                       controls_selected_);
+    app_.CloseControlsView();
+    app_.ApplyRenderOrientation(controls_return_orientation_);
+    app_.MarkPrefsDirty();
+    // Returning to reader settings can present this very frame: redraw it
+    // before the main loop, not the landscape controls buffer in portrait.
+    if(app_.GetMode()==AppMode::Prefs)PrefsDraw();
+    return true;
+  }
+
+  return false;
+}
+
 void SettingsController::PrefsIncreasePixelSize() {
   if (app_.IsBookSettingsContext() &&
       !CurrentBookUsesTextLayoutSettings(app_.GetCurrentBook(), true))
@@ -933,10 +1261,8 @@ void SettingsController::PrefsDecreaseParaspacing() {
 }
 
 void SettingsController::PrefsFlipOrientation() {
-  const u8 next_orientation = app_.landscape
-                                  ? app_.portrait_orientation
-                                  : orientation_utils::ORIENT_LANDSCAPE;
-  app_.SetOrientation(next_orientation);
+  // R09-FINAL: cycles Normal -> Landscape -> Book View -> Dual Screen.
+  app_.CycleReadingMode();
   app_.MarkBookLayoutDirty();
   PrefsRefreshButton(PREFS_BUTTON_ORIENTATION);
   app_.prefs->RequestWrite();
@@ -1018,11 +1344,23 @@ void SettingsController::PrefsRefreshButton(int index) {
             is_book_ctx, book, app_.reader_layout.paragraph_spacing,
             book ? book->GetStyleParagraphSpacingOverride() : -1)));
     break;
-  case PREFS_BUTTON_ORIENTATION:
-    button.SetLabel2(
-        app_.landscape ? std::string("Horizontal")
-                       : std::string("Vertical"));
+  case PREFS_BUTTON_ORIENTATION: {
+    // R09B-BOOKVIEW: show the stored mode even with no book open, so the
+    // selector always exposes the three options (press to cycle).
+    const m3::locale::Lang lang = m3::UiLanguage();
+    const reading_mode_utils::Mode mode = reading_mode_utils::Current(
+        app_.landscape, manga_reader::options().book_view,
+        manga_reader::options().dual_screen);
+    const char *label = "Normal";
+    if (mode == reading_mode_utils::MODE_HORIZONTAL)
+      label = "Horizontal";
+    else if (mode == reading_mode_utils::MODE_BOOK_VIEW)
+      label = "Modo libro";
+    else if (mode == reading_mode_utils::MODE_DUAL_SCREEN)
+      label = "Doble pantalla";
+    button.SetLabel2(std::string(m3::locale::TranslateCStr(lang, label)));
     break;
+  }
   case PREFS_BUTTON_CONTROL_SCHEME:
   case PREFS_ACTION_CONTROL_SCHEME_LANDSCAPE: {
     static const char *const kSchemeLabels[CONTROL_SCHEME_COUNT] = {
@@ -1170,6 +1508,10 @@ void SettingsController::PrefsRefreshButton(int index) {
     break;
   case PREFS_BUTTON_READING_STATS:
     button.SetLabel2(std::string("streaks and totals >"));
+    break;
+  case PREFS_ACTION_CONTROLS:
+    button.SetLabel1(std::string("custom controls"));
+    button.SetLabel2(std::string("redefine reader buttons"));
     break;
   case PREFS_BUTTON_RESET_DEFAULTS:
     button.SetLabel2(std::string("restore defaults >"));
@@ -1319,6 +1661,10 @@ void SettingsController::ResetToDefaults() {
   app_.prefs->browser_view_mode = BROWSER_VIEW_GALLERY;
   app_.prefs->fixed_layout_rtl = false;
   app_.prefs->fixed_layout_wide_top_screen = false;
+  app_.prefs->fixed_layout_book_view = false;
+  app_.prefs->fixed_layout_dual_screen = false;
+  manga_reader::options().book_view = false;
+  manga_reader::options().dual_screen = false;
   app_.ts->SetTopScreenWideMode(false);
   app_.prefs->circle_pad_page_turn = true;
   app_.prefs->disable_ebook_images = false;
@@ -1349,6 +1695,11 @@ void SettingsController::PrefsHandlePress() {
 
   if (selected_button == PREFS_BUTTON_READING_STATS) {
     app_.OpenStats();
+    return;
+  }
+
+  if (selected_button == PREFS_ACTION_CONTROLS) {
+    app_.ShowControlsView();
     return;
   }
 
@@ -1623,6 +1974,12 @@ void App::PrefsDraw() { settings_controller_->PrefsDraw(); }
 
 void App::PrefsHandleEvent(const FrameInput &input) {
   settings_controller_->PrefsHandleEvent(input);
+}
+
+void App::PrefsControlsDraw() { settings_controller_->ControlsDraw(); }
+
+bool App::PrefsControlsHandleEvent(const FrameInput &input) {
+  return settings_controller_->ControlsHandleEvent(input);
 }
 
 void App::PrefsHandleTouch(const FrameInput &input) {

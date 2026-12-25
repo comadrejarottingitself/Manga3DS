@@ -68,6 +68,81 @@ inline bool ValidPageSource(int w, int h) {
   return uint64_t(w) * uint64_t(h) <= kMaxSourcePixels;
 }
 
+// A strictly bounded exception for double-page JPEG spreads. A single 8-bit
+// baseline scan is essential: progressive/multiscan inputs retain full-image
+// coefficient arrays even when DCT output is reduced. Do not extend the
+// ordinary source cap or apply this exception to another raster format.
+static const uint64_t kMaxSpreadPixels = 8000000ull;
+static const int kSpreadMinL2Factor = 2; // at most ceil(w/4)*ceil(h/4)
+inline bool ValidLargeJpegSpread(const unsigned char *data, size_t size,
+                                 int w, int h) {
+  if (!data || size < 4 || size > kMaxResponseBytes || w < h || h <= 0 ||
+      w > (int)kMaxSourceDim || h > (int)kMaxSourceDim ||
+      uint64_t(w)*uint64_t(h) <= kMaxSourcePixels ||
+      uint64_t(w)*uint64_t(h) > kMaxSpreadPixels ||
+      data[0] != 0xff || data[1] != 0xd8) return false;
+  size_t pos = 2;
+  unsigned char ids[3] = {};
+  int comps = 0;
+  while (pos < size) {
+    if (data[pos++] != 0xff) return false;
+    while (pos < size && data[pos] == 0xff) ++pos;
+    if (pos >= size) return false;
+    const unsigned marker = data[pos++];
+    // Only the markers needed by ordinary baseline JPEG, metadata, tables.
+    if (marker != 0xc0 && marker != 0xc4 && marker != 0xdb &&
+        marker != 0xdd && marker != 0xda && marker != 0xfe &&
+        !(marker >= 0xe0 && marker <= 0xef)) return false;
+    if (size - pos < 2) return false;
+    const size_t len = (size_t(data[pos]) << 8) | data[pos+1];
+    if (len < 2 || len > size-pos) return false;
+    const unsigned char *p = data+pos+2;
+    if (marker == 0xc0) {
+      if (comps || len < 11 || p[0] != 8 ||
+          ((int(p[1]) << 8)|p[2]) != h || ((int(p[3]) << 8)|p[4]) != w)
+        return false;
+      comps = p[5];
+      if ((comps != 1 && comps != 3) || len != size_t(8+3*comps)) return false;
+      for (int i=0; i<comps; ++i) {
+        ids[i] = p[6+3*i];
+        const unsigned hv = p[7+3*i], hs=hv>>4, vs=hv&15;
+        if (!hs || !vs || hs>2 || vs>2 || p[8+3*i]>3) return false;
+        for (int j=0; j<i; ++j) if (ids[j]==ids[i]) return false;
+      }
+    } else if (marker == 0xda) {
+      if (!comps || len != size_t(6+2*comps) || p[0] != comps ||
+          p[1+2*comps] != 0 || p[2+2*comps] != 63 || p[3+2*comps] != 0)
+        return false;
+      unsigned seen=0;
+      for (int i=0; i<comps; ++i) {
+        int j=0; while(j<comps && ids[j]!=p[1+2*i]) ++j;
+        if(j==comps || (seen & (1u<<j)) || (p[2+2*i]>>4)>3 ||
+           (p[2+2*i]&15)>3) return false;
+        seen |= 1u<<j;
+      }
+      // Reject any additional scan, DNL, or frame. Entropy-coded bytes may
+      // contain stuffed FF00 and restart markers; require a real EOI.
+      pos += len;
+      const size_t entropy = pos;
+      while (pos < size) {
+        if (data[pos++] != 0xff) continue;
+        while(pos<size && data[pos]==0xff) ++pos;
+        if(pos>=size) return false;
+        const unsigned m=data[pos++];
+        if(m==0 || (m>=0xd0 && m<=0xd7)) continue;
+        return m==0xd9 && pos>entropy+2 && pos==size;
+      }
+      return false;
+    }
+    pos += len;
+  }
+  return false;
+}
+inline bool ValidOnlinePageSource(const unsigned char *data, size_t size,
+                                  int w, int h) {
+  return ValidPageSource(w,h) || ValidLargeJpegSpread(data,size,w,h);
+}
+
 inline bool ValidCoverSource(int w, int h) {
   if (w <= 0 || h <= 0)
     return false;

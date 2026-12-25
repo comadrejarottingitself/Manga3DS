@@ -116,6 +116,7 @@ bool Queue(Text *, TextureCache &, const fixed_layout_tiles::Rect &source,
            const fixed_layout_tiles::Rect &destination, int quarter_turns = 0);
 bool Active(const Text *);
 bool WillDraw(const Text *);
+bool PresentationFailed(const Text *);
 bool NeedsPresent(Text *);
 bool Present(Text *);
 void Software(Text *, bool discard = false);

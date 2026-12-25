@@ -1,4 +1,6 @@
 #include "formats/cbz/cbz_decode.h"
+#include "manga_image_probe.h"
+#include "manga_policy.h"
 #include "formats/common/raster_image_decode.h"
 
 #include "formats/common/fixed_layout_screen_constants.h"
@@ -10,6 +12,11 @@
 #include "shared/stb_image_gif_utils.h"
 
 #include "stb_image.h"
+#if defined(M3_COVER_CODECS)
+extern "C" {
+#include <src/webp/decode.h>
+}
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -22,6 +29,7 @@
 extern "C" {
 #include "mupdf/fitz/buffer.h"
 #include "mupdf/fitz/image.h"
+#include "mupdf/fitz/compressed-buffer.h"
 }
 #endif
 
@@ -184,6 +192,66 @@ bool ResampleRgb8ToBitmap(const unsigned char *src, int src_width,
 
 #endif
 
+#if defined(M3_COVER_CODECS)
+bool DecodeWebpPage(const std::vector<unsigned char> &bytes, int max_zoom_index,
+                    int target_width, int target_height, CbzDecodedPage *out,
+                    const raster_image::Rgb8Sink *sink) {
+  const unsigned char *d = bytes.data();
+  int w = 0, h = 0;
+  if (!m3::webpInfo(d, bytes.size(), &w, &h) || !m3::policy::ValidPageSource(w, h)) {
+    SetLastCbzDecodeError("invalid webp dimensions");
+    ClearDecodedPage(out);
+    return false;
+  }
+  out->original_width = w;
+  out->original_height = h;
+  const CbzDecodeTargetSize target =
+      ComputeDecodeTargetSize(w, h, max_zoom_index, target_width, target_height);
+  WebPDecoderConfig cfg;
+  if (!WebPInitDecoderConfig(&cfg)) {
+    SetLastCbzDecodeError("webp decoder config");
+    ClearDecodedPage(out);
+    return false;
+  }
+  if (target.width != w || target.height != h) {
+    cfg.options.use_scaling = 1;
+    cfg.options.scaled_width = target.width;
+    cfg.options.scaled_height = target.height;
+  }
+  cfg.output.colorspace = MODE_RGB;
+  cfg.output.is_external_memory = 1;
+  std::vector<unsigned char> rgb((size_t)target.width * (size_t)target.height * 3u);
+  cfg.output.u.RGBA.rgba = rgb.data();
+  cfg.output.u.RGBA.stride = target.width * 3;
+  cfg.output.u.RGBA.size = rgb.size();
+  const VP8StatusCode rc = WebPDecode(d, bytes.size(), &cfg);
+  WebPFreeDecBuffer(&cfg.output);
+  if (rc != VP8_STATUS_OK) {
+    SetLastCbzDecodeError("webp decode failed");
+    ClearDecodedPage(out);
+    return false;
+  }
+#ifdef __3DS__
+  if (sink && sink->consume) {
+    const raster_image::Rgb8View view = {rgb.data(), rgb.size(), target.width,
+                                         target.height, target.width * 3, 3};
+    if (sink->consume(sink->user, view, w, h)) return true;
+  }
+#else
+  (void)sink;
+#endif
+  out->source_bitmap.width = target.width;
+  out->source_bitmap.height = target.height;
+  out->source_bitmap.pixels.resize((size_t)target.width * (size_t)target.height);
+  uint16_t *dst = out->source_bitmap.pixels.data();
+  for (size_t i = 0, n = (size_t)target.width * (size_t)target.height; i < n; ++i) {
+    dst[i] = RGB565FromU8((float)rgb[i * 3], (float)rgb[i * 3 + 1],
+                          (float)rgb[i * 3 + 2]);
+  }
+  return true;
+}
+#endif
+
 #ifdef __3DS__
 
 // libjpeg's smallest DCT scale (1/8) keeps only DC coefficients.
@@ -193,7 +261,7 @@ bool DecodeImageToBitmapWithMuPdf(const std::vector<unsigned char> &bytes,
                                   int max_zoom_index, int target_width,
                                   int target_height, CbzDecodedPage *out,
                                   fz_context **context,
-                                  const raster_image::Rgb8Sink *sink) {
+                                  const raster_image::Rgb8Sink *sink, bool online_page) {
   if (!out || !context || bytes.empty()) {
     ClearDecodedPage(out);
     SetLastCbzDecodeError("invalid mupdf image decode parameters");
@@ -246,6 +314,11 @@ bool DecodeImageToBitmapWithMuPdf(const std::vector<unsigned char> &bytes,
     out->original_width = image->w;
     out->original_height = image->h;
 
+    const bool large_spread = online_page && !m3::policy::ValidPageSource(image->w,image->h);
+    if (large_spread &&
+        (!m3::policy::ValidLargeJpegSpread(bytes.data(),bytes.size(),image->w,image->h) ||
+         fz_compressed_image_type(ctx,image) != FZ_IMAGE_JPEG || image->mask || image->use_colorkey))
+      fz_throw(ctx,FZ_ERROR_FORMAT,"unsupported oversized online image");
     const CbzDecodeTargetSize target =
         ComputeDecodeTargetSize(image->w, image->h, max_zoom_index,
                                 target_width, target_height);
@@ -254,6 +327,7 @@ bool DecodeImageToBitmapWithMuPdf(const std::vector<unsigned char> &bytes,
                        0, target.width, target.height);
     int l2factor = raster_image::SubsampleFactor(
         image->w, image->h, target.width, target.height);
+    if (large_spread) l2factor = std::max(l2factor, m3::policy::kSpreadMinL2Factor);
 
     // At 1/8 scale libjpeg outputs only each block's DC coefficient, but a
     // progressive file still makes it decode every AC scan first (covers took
@@ -283,6 +357,10 @@ bool DecodeImageToBitmapWithMuPdf(const std::vector<unsigned char> &bytes,
                                &l2factor);
     if (!pixmap)
       fz_throw(ctx, FZ_ERROR_FORMAT, "image->get_pixmap failed");
+    if (large_spread && (fz_pixmap_width(ctx,pixmap) > (image->w+3)/4 ||
+                         fz_pixmap_height(ctx,pixmap) > (image->h+3)/4 ||
+                         fz_pixmap_components(ctx,pixmap)>4))
+      fz_throw(ctx,FZ_ERROR_FORMAT,"oversized online JPEG sampling mismatch");
 
     fixed_perf::Record(&bytes, -1, max_zoom_index, "cbz.decode_pixmap",
                        fixed_perf::Now() - pixmap_start, 1, 0,
@@ -416,10 +494,10 @@ void ResetCbzDecodeContext(fz_context **context) {
 
 bool DecodeCbzPageImage(const std::vector<unsigned char> &bytes,
                         int max_zoom_index, int target_width,
-                        int target_height, CbzDecodedPage *out) {
+                        int target_height, CbzDecodedPage *out, bool online_page) {
   fz_context *context = NULL;
   const bool ok = DecodeCbzPageImageWithContext(
-      bytes, max_zoom_index, target_width, target_height, out, &context);
+      bytes, max_zoom_index, target_width, target_height, out, &context, NULL, online_page);
   ResetCbzDecodeContext(&context);
   return ok;
 }
@@ -428,7 +506,7 @@ bool DecodeCbzPageImageWithContext(const std::vector<unsigned char> &bytes,
                                   int max_zoom_index, int target_width,
                                   int target_height, CbzDecodedPage *out,
                                   fz_context **context,
-                                  const raster_image::Rgb8Sink *sink) {
+                                  const raster_image::Rgb8Sink *sink, bool online_page) {
   if (!out || !context)
     return false;
 
@@ -439,10 +517,23 @@ bool DecodeCbzPageImageWithContext(const std::vector<unsigned char> &bytes,
     SetLastCbzDecodeError("empty image buffer");
     return false;
   }
+  if (m3::isWebp(bytes.data(), bytes.size())) {
+#if defined(M3_COVER_CODECS)
+    return DecodeWebpPage(bytes, max_zoom_index, target_width, target_height,
+                          out, sink);
+#else
+    (void)sink;
+    (void)max_zoom_index;
+    (void)target_width;
+    (void)target_height;
+    SetLastCbzDecodeError("webp decoder unavailable");
+    return false;
+#endif
+  }
 
 #ifdef __3DS__
   return DecodeImageToBitmapWithMuPdf(bytes, max_zoom_index, target_width,
-                                      target_height, out, context, sink);
+                                      target_height, out, context, sink, online_page);
 #else
   (void)sink; // Host reference path keeps its existing resampled bitmap.
   int src_width = 0;
@@ -456,6 +547,12 @@ bool DecodeCbzPageImageWithContext(const std::vector<unsigned char> &bytes,
     return false;
   }
 
+  // Host fallback stb decodes full-resolution pixels. It is not the bounded
+  // device JPEG backend, so never make it decode the extended online range.
+  if (online_page && !m3::policy::ValidPageSource(src_width,src_height)) {
+    SetLastCbzDecodeError("sampled online JPEG backend unavailable on host");
+    return false;
+  }
   out->original_width = src_width;
   out->original_height = src_height;
 

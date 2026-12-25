@@ -20,6 +20,8 @@ class App {
   fixed_layout_preview_panel::State panel_;
   std::vector<u16> preview_;
 public:
+  struct { unsigned char orientation=0; } reader_layout;
+  void SetOrientation(unsigned char value){ reader_layout.orientation=value; }
   std::unique_ptr<Text> ts;
   std::unique_ptr<Prefs> prefs;
   int pans, presentations, visible_huds;

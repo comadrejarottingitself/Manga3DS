@@ -22,13 +22,15 @@ inline uint32_t nextTransfer(){
 #include <cstring>
 #include <string>
 #include "shared/path_constants.h"
+#include "app/version.h"
+#include "manga_net_metrics.h"
 
 namespace audit19 {
 
 enum { kOpen = 0, kHttp = 1, kCovers = 2, kMemory = 3, kLogCount = 4 };
 
 struct State {
-  char buf[kLogCount][8192];
+  char buf[kLogCount][16384];
   size_t used[kLogCount];
   volatile int lock;
   volatile int ioLock;
@@ -38,6 +40,9 @@ struct State {
   uint64_t drawRequestedAt;
   bool drawLogged;
   const char *origin;
+  uint32_t sessionId;
+  uint64_t sessionStart;
+  bool new3ds;
 };
 
 inline State &state() {
@@ -50,16 +55,16 @@ inline void lockBuf() {
 }
 inline void unlockBuf() { __sync_lock_release(&state().lock); }
 inline void lockIo() {
-  while (__sync_lock_test_and_set(&state().ioLock, 1)) {}
+  while (__sync_lock_test_and_set(&state().ioLock, 1)) svcSleepThread(100000LL);
 }
 inline void unlockIo() { __sync_lock_release(&state().ioLock); }
 
 inline const std::string &logPath(int which) {
   static const std::string paths[kLogCount] = {
-      paths::GetSdmcBase() + "/audit23.log",
-      paths::GetSdmcBase() + "/audit23_http.log",
-      paths::GetSdmcBase() + "/audit23_covers.log",
-      paths::GetSdmcBase() + "/audit23_memory.log"};
+      paths::GetSdmcBase() + "/r07.log",
+      paths::GetSdmcBase() + "/r07_http.log",
+      paths::GetSdmcBase() + "/r07_covers.log",
+      paths::GetSdmcBase() + "/r07_memory.log"};
   return paths[(which >= 0 && which < kLogCount) ? which : kOpen];
 }
 
@@ -88,10 +93,19 @@ inline int &logFlag23(){
 }
 inline bool logging23(){return __atomic_load_n(&logFlag23(),__ATOMIC_RELAXED)!=0;}
 inline void toggle23(){__atomic_store_n(&logFlag23(),logging23()?0:1,__ATOMIC_RELAXED);}
+inline void sanitizeNuls(char *text, size_t n) {
+  if (!text)
+    return;
+  for (size_t i = 0; i < n; ++i) {
+    if (text[i] == '\0')
+      text[i] = '?';
+  }
+}
+
 inline void line(int which, const char *fmt, ...) {
   if (!logging23() || which < 0 || which >= kLogCount || !fmt)
     return;
-  char text[1024];
+  char text[1280];
   va_list ap;
   va_start(ap, fmt);
   int len = std::vsnprintf(text, sizeof(text), fmt, ap);
@@ -101,6 +115,11 @@ inline void line(int which, const char *fmt, ...) {
   size_t n = (size_t)len;
   if (n >= sizeof(text))
     n = sizeof(text) - 1;
+  sanitizeNuls(text, n);
+  if (n > 0 && text[n - 1] != '\n') {
+    if (n < sizeof(text) - 1) text[n++] = '\n';
+    else text[n - 1] = '\n';
+  }
   State &s = state();
   lockBuf();
   if (n + s.used[which] > sizeof(s.buf[which]))
@@ -127,6 +146,65 @@ inline void flushAll() {
 
 inline void flushCovers() { flush(kCovers); }
 
+// Session identity: version/build, console model and a per-run session id.
+// Written only when logging is enabled from settings (voluntary) and the log
+// files are opened in append mode so earlier sessions are kept.
+inline void sessionLine(const char *stage) {
+  State &s = state();
+  const uint64_t now = osGetTime();
+  const uint64_t started = s.sessionStart ? s.sessionStart : now;
+  line(kOpen,
+       "reader open_id=%llu stage=%s page=-1 build=%s model=%s "
+       "session=%08x start_ms=%llu elapsed_ms=%llu version=%s\n",
+       (unsigned long long)__atomic_load_n(&s.openId, __ATOMIC_ACQUIRE), stage ? stage : "session",
+       BUILD_NAME, s.new3ds ? "new3ds" : "old3ds", s.sessionId,
+       (unsigned long long)started, (unsigned long long)(now - started),
+       VERSION);
+}
+
+inline void sessionInit(bool new3ds) {
+  State &s = state();
+  if (s.sessionId)
+    return;
+  const uint64_t now = osGetTime();
+  uint32_t id = (uint32_t)(now ^ (now >> 32)) ^ 0x5a173du;
+  if (!id)
+    id = 1u;
+  s.sessionId = id;
+  s.sessionStart = now;
+  s.new3ds = new3ds;
+  manga_net::Reset();
+  sessionLine("session");
+}
+
+inline void sessionInfo() { sessionLine("session"); }
+
+inline void httpf(const char *fmt, ...);
+
+inline void sessionEnd() {
+  if (state().sessionId)
+    sessionLine("close_session");
+  {
+    // R08F2B: close the telemetry window with a delta summary so no request
+    // is lost after the last reader Prepare (search, covers, late pages).
+    const auto nm = manga_net::ReadDelta();
+    httpf("net_summary scope=session_end req=%llu bytes=%llu new=%llu reused=%llu "
+          "fail=%llu cancel=%llu retry=%llu redir=%llu timeout=%llu dedup_wait=%llu dedup_hit=%llu "
+          "dns_ms=%llu tcp_ms=%llu tls_ms=%llu ttfb_ms=%llu xfer_ms=%llu "
+          "total_ms=%llu parse_ms=%llu queue_ms=%llu\n",
+          (unsigned long long)nm.requests, (unsigned long long)nm.bytes,
+          (unsigned long long)nm.newConns, (unsigned long long)nm.reusedConns,
+          (unsigned long long)nm.failures, (unsigned long long)nm.cancels, (unsigned long long)nm.retries,
+          (unsigned long long)nm.redirects, (unsigned long long)nm.timeouts,
+          (unsigned long long)nm.dedupWaits, (unsigned long long)nm.dedupHits,
+          (unsigned long long)nm.dnsMsTotal, (unsigned long long)nm.tcpMsTotal,
+          (unsigned long long)nm.tlsMsTotal, (unsigned long long)nm.ttfbMsTotal,
+          (unsigned long long)nm.transferMsTotal, (unsigned long long)nm.totalMsTotal,
+          (unsigned long long)nm.parseMsTotal, (unsigned long long)nm.queueWaitMsTotal);
+  }
+  flushAll();
+}
+
 inline uint32_t urlId(const char *text) {
   uint32_t h = 2166136261u;
   if (!text)
@@ -148,21 +226,29 @@ inline uint64_t currentId() {
 }
 
 inline void memory(const char *stage, int page, const char *detail = "",
-                   uint64_t cacheBytes = 0, int cachePages = -1) {
+                   uint64_t cacheBytes = 0, int cachePages = -1,
+                   uint64_t cacheCapacity = 0) {
   const struct mallinfo mi = mallinfo();
   unsigned long long used = (unsigned long long)(unsigned long)mi.uordblks;
   unsigned long long freeb = (unsigned long long)(unsigned long)mi.fordblks;
+  unsigned long long arena = (unsigned long long)(unsigned long)mi.arena;
+  unsigned long long freeChunks = (unsigned long long)(unsigned long)mi.ordblks;
+  unsigned long long topFree = (unsigned long long)(unsigned long)mi.keepcost;
   unsigned long long linearFree = 0, regionFree = 0;
 #ifdef __ARM_ARCH
   linearFree = (unsigned long long)linearSpaceFree();
   regionFree = (unsigned long long)osGetMemRegionFree(MEMREGION_ALL);
 #endif
+  // mallinfo exposes free bytes and free-chunk count, not largest block size.
+  // heap_free_chunks and heap_top_free are the available fragmentation clues.
   line(kMemory,
        "memory open_id=%llu stage=%s page=%d heap_used=%llu heap_free=%llu "
-       "linear_free=%llu region_free=%llu cache_bytes=%llu cache_pages=%d "
+       "heap_arena=%llu heap_free_chunks=%llu heap_top_free=%llu "
+       "linear_free=%llu region_free=%llu cache_bytes=%llu cache_capacity=%llu cache_pages=%d "
        "detail=%s\n",
        (unsigned long long)currentId(), stage ? stage : "none", page, used,
-       freeb, linearFree, regionFree, (unsigned long long)cacheBytes,
+       freeb, arena, freeChunks, topFree, linearFree, regionFree,
+       (unsigned long long)cacheBytes, (unsigned long long)cacheCapacity,
        cachePages, detail ? detail : "");
 }
 
@@ -191,6 +277,16 @@ inline void begin(const char *origin) {
   memory("open_begin", -1);
 }
 
+inline void readerLog(const char *stage,int page,const char *fmt,...) {
+  if (!logging23()) return;
+  char extra[512]={};
+  va_list args;
+  va_start(args,fmt);
+  std::vsnprintf(extra,sizeof(extra),fmt,args);
+  va_end(args);
+  line(kOpen,"reader open_id=%llu stage=%s page=%d %s\n",
+       (unsigned long long)currentId(),stage,page,extra);
+}
 inline void eventf(const char *stage, int page, const char *fmt, ...) {
   State &s = state();
   const uint64_t started = __atomic_load_n(&s.openStart, __ATOMIC_ACQUIRE);
@@ -245,7 +341,6 @@ inline void finish(int page) {
   s.drawRequestedAt = 0;
   __atomic_store_n(&s.openStart, 0, __ATOMIC_RELEASE);
   memory("first_page", page);
-  flushAll();
 }
 
 inline void cancel(const char *reason = "cancelled") {
@@ -287,25 +382,53 @@ inline void chapter(const char *kind, int dir, int fromPos, int toPos,
        extra && *extra ? " " : "", extra ? extra : "");
 }
 
+// R08F2B: every HTTP/cover line carries a trailing t_ms=<osGetTime() ms>
+// so operations logged from different threads and files can be correlated.
+inline void appendTimestamp(char *text, size_t cap, size_t len) {
+  if (!text || len == 0 || len >= cap)
+    return;
+  size_t end = len;
+  if (end && text[end - 1] == '\n')
+    --end;
+  const int extra = std::snprintf(text + end, cap - end, " t_ms=%llu\n",
+                                  (unsigned long long)osGetTime());
+  if (extra <= 0 && end < cap - 1)
+    text[end] = '\0';
+}
+
 inline void httpf(const char *fmt, ...) {
   if (!fmt)
     return;
-  char text[768];
+  char text[1200];
   va_list ap;
   va_start(ap, fmt);
-  std::vsnprintf(text, sizeof(text), fmt, ap);
+  int len = std::vsnprintf(text, sizeof(text), fmt, ap);
   va_end(ap);
+  if (len <= 0)
+    return;
+  size_t n = (size_t)len;
+  if (n >= sizeof(text))
+    n = sizeof(text) - 1;
+  sanitizeNuls(text, n);
+  appendTimestamp(text, sizeof(text), n);
   line(kHttp, "%s", text);
 }
 
 inline void coverf(const char *fmt, ...) {
   if (!fmt)
     return;
-  char text[768];
+  char text[832];
   va_list ap;
   va_start(ap, fmt);
-  std::vsnprintf(text, sizeof(text), fmt, ap);
+  int len = std::vsnprintf(text, sizeof(text), fmt, ap);
   va_end(ap);
+  if (len <= 0)
+    return;
+  size_t n = (size_t)len;
+  if (n >= sizeof(text))
+    n = sizeof(text) - 1;
+  sanitizeNuls(text, n);
+  appendTimestamp(text, sizeof(text), n);
   line(kCovers, "%s", text);
 }
 
@@ -322,12 +445,16 @@ inline uint32_t urlId(const std::string &) { return 0; }
 inline uint64_t currentId() { return 0; }
 inline bool logging23(){return false;}
 inline void toggle23(){}
+inline void sessionInit(bool) {}
+inline void sessionInfo() {}
+inline void sessionEnd() {}
 inline void flushAll() {}
 inline void flushCovers() {}
 inline void memory(const char *, int, const char * = "", uint64_t = 0,
-                   int = -1) {}
+                   int = -1, uint64_t = 0) {}
 inline void allocFailure(const char *, size_t, const char *) {}
 inline void begin(const char *) {}
+inline void readerLog(const char *,int,const char *,...) {}
 inline void eventf(const char *, int, const char *, ...) {}
 inline void event(const char *, int = -1) {}
 inline void drawRequest(int) {}

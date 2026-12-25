@@ -41,10 +41,10 @@ int main(){
 namespace manga_online {
 const char *Folder(){return "manga-online:";}
 bool InitNetwork(){return false;}
-bool Prime15(const std::string&,const std::string&,const std::string&){return false;}
+bool Prime15(const std::string&,const std::string&,std::string){return false;}
 void Prepare(const std::string&,const std::string&,const std::vector<std::string>&){}
 }
 bool IndexCbzArchiveEntries(const std::string &,std::vector<CbzPageEntry>*){return false;}
 bool ReadCbzArchiveEntryBytes(const std::string &,const CbzPageEntry &,std::vector<unsigned char> *,size_t){return false;}
-bool DecodeCbzPageImage(const std::vector<unsigned char>&,int,int,int,CbzDecodedPage*){return false;}
+bool DecodeCbzPageImage(const std::vector<unsigned char>&,int,int,int,CbzDecodedPage*, bool){return false;}
 bool ScaleCbzBitmap(const CbzBitmap&,int,int,bool,CbzBitmap*){return false;}

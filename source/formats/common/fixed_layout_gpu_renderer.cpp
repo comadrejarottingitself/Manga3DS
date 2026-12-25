@@ -35,11 +35,13 @@ struct Renderer {
   };
   Text *text;
   bool initialized, init_failed, active, pending;
+  bool lastFailed=false;
   C3D_RenderTarget *target;
   int physical_height, orientation, quarter_turns, bg_color, bg_orientation;
   bool bg_wide;
   TextureCache background;
   std::vector<Item> items;
+  std::vector<fixed_layout_tiles::Quad> quads;
   framebuffer_blit_utils::PhysicalFramebufferSyncState sync;
   uint64_t generation;
   u8 *last_fb;
@@ -111,6 +113,7 @@ struct Renderer {
   void Begin(Text *t, int turns) {
     quarter_turns = turns & 3;
     active = true;
+    lastFailed=false;
     pending = true;
     t->screenleft_dirty = false;
     t->screenleft_dirty_rect.valid = false;
@@ -121,7 +124,7 @@ struct Renderer {
                const fixed_layout_tiles::Rect &dst, int turns) {
     if (!cache.Valid() || !Ensure(t))
       return false;
-    std::vector<fixed_layout_tiles::Quad> quads;
+    quads.clear();
     if (!fixed_layout_tiles::VisibleQuads(cache.impl_->plan, cache.impl_->width,
                                           cache.impl_->height, src, vp, dst,
                                           &quads))
@@ -256,8 +259,10 @@ struct Renderer {
   bool Transfer(Text *t) {
     if (!active || text != t)
       return false;
-    if (pending)
-      return Draw();
+    if (pending) {
+      lastFailed=!Draw();
+      return !lastFailed;
+    }
     u16 w, h;
     u8 *fb = gfxGetFramebuffer(GFX_TOP, GFX_LEFT, &w, &h);
     const int slot =
@@ -549,6 +554,9 @@ bool Queue(Text *t, TextureCache &c, const fixed_layout_tiles::Rect &s,
 }
 bool Active(const Text *t) {
   return renderer.text == t && renderer.active;
+}
+bool PresentationFailed(const Text *t) {
+  return renderer.text==t && renderer.lastFailed;
 }
 bool WillDraw(const Text *t) {
   return Active(t) && renderer.pending;

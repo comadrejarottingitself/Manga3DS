@@ -1,9 +1,10 @@
 #pragma once
 #include <string>
+#include <utility>
 namespace m3 {
 // Menu and renderer run on the main thread. Never publish requested pages.
 struct Passage15 {
- int edge=0,entry=0,zoom=-1,restoreZoom=-1;
+ int edge=0,entry=0,zoom=-1,restoreZoom=-1,from=-1;
  bool enabled=false,fast16=false;
  void request(int direction,int page,int total,int visible){
   if(enabled && page==visible && total>0 &&
@@ -17,6 +18,8 @@ inline bool usableBookmark19(int page,int savedCount,int actual){
 struct Progress12 {
  std::string file;
  int page=-1,count=0;
+ Progress12()=default;
+ Progress12(std::string f,int p,int c):file(std::move(f)),page(p),count(c){}
  void shown(const char* name,int index,int total){
   if(name && file==name && index>=0 && index<total){page=index;count=total;}
  }

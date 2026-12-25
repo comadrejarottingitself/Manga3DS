@@ -38,6 +38,7 @@
 #include "shared/orientation_utils.h"
 #include "shared/text_access_lock.h"
 #include "shared/string_utils.h"
+#include "reader/reader_custom_bindings.h"
 #include "reader/book_page_nav.h"
 #include "reader/book_switch_utils.h"
 #include "reader/deferred_relayout_utils.h"
@@ -698,8 +699,11 @@ void ReaderController::HandleEventInBook(const FrameInput &input)
 
   const bool landscape =
       orientation_utils::IsLandscape(bookcurrent_->GetOrientation());
-  const ReaderControls ctrl = BuildReaderControls(
+  ReaderControls ctrl = BuildReaderControls(
       SelectedControlScheme(app_.prefs.get(), landscape), landscape, app_.key);
+  const reader_custom_bindings::CustomBindings custom_bindings =
+      reader_custom_bindings::CustomBindingsFromPrefs(app_.prefs.get());
+  reader_custom_bindings::ApplyCustomBindings(ctrl, custom_bindings, app_.key);
 #ifdef DSLIBRIS_DEBUG
   {
     static bool scheme_checked = false;

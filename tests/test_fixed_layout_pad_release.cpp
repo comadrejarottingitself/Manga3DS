@@ -1,3 +1,4 @@
+#include "manga_reader_options.h"
 #include "reader/reader_layout_state.h"
 #include "reader/reader_controls.h"
 #include "app/frame_input.h"
@@ -322,5 +323,12 @@ int main() {
   TestPanPreservesUndamagedHud();
   pad.dx=0;stick.dy=0; Book online;online.online=true;App client;client.ready_at=now+10000;
   int before=pumps;assert(Frame(client,online,text));assert(pumps==before+1 && text.screenright_dirty);
+  ReaderControls quit={}; quit.back_to_library=1u<<5;
+  Frame(client,online,text,quit.back_to_library,0,0,0,&quit);
+  assert(manga_reader::options().returning==now);
+  static int commits=0;
+  manga_reader::options().afterPaint=[](){++commits;};
+  manga_reader::options().finishReturn();manga_reader::options().finishReturn();
+  assert(commits==1 && !manga_reader::options().returning);
   puts("PASS: full input handler schedules interaction/release draws and eligible idle work");
 }

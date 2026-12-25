@@ -1,6 +1,8 @@
 #include "shared/sd_space_monitor.h"
 #include "ui/notice_queue.h"
 #include "shared/fixed_layout_perf.h"
+#include "shared/frame_stats.h"
+#include "manga_audit19.h"
 /*
     3dslibris - main_loop_controller.cpp
     Adapted from dslibris for Nintendo 3DS.
@@ -35,6 +37,12 @@
 #include <string.h>
 #endif
 #include "settings/prefs.h"
+#include "manga_reader_options.h"
+#include "manga_motion.h"
+#ifdef __3DS__
+#include "manga_audit19.h"
+#include "formats/common/fixed_layout_gpu_renderer.h"
+#endif
 
 MainLoopController::MainLoopController(App &app) : app_(app) {}
 
@@ -81,6 +89,7 @@ void EmitPerfTurn(App &app, AppMode mode, u64 vblank_ticks, u64 frame_ticks) {
 
 #ifdef __3DS__
 extern void MangaStop15();
+extern "C" void MangaDrainPersist15(int) __attribute__((weak));
 #endif
 int MainLoopController::RunMainLoop()
 {
@@ -115,6 +124,9 @@ int MainLoopController::RunMainLoop()
                  (int)app_.GetMode());
         lifecycle_log_budget--;
       }
+#endif
+#ifdef __3DS__
+      if (MangaDrainPersist15) MangaDrainPersist15(0);
 #endif
       app_.HandleAppletSuspend();
       boot_trace::Boot("main loop suspend handled");
@@ -161,6 +173,42 @@ int MainLoopController::RunMainLoop()
 #ifdef DSLIBRIS_PERF_TURN
     const u64 perf_vb_begin = perf_turn::Now();
 #endif
+    // R09-FINAL: lightweight frame interval window (FPS, median, P95, max,
+    // over 50 ms). Fixed histogram; logs once per 300 frames only when
+    // logging is enabled, on the main thread, never in a render worker.
+    if (audit19::logging23()) {
+      static uint64_t last_frame_ms = 0;
+      static frame_stats::Window frame_window;
+      const uint64_t frame_now_ms = osGetTime();
+      if (last_frame_ms && frame_now_ms >= last_frame_ms) {
+        const uint64_t dt = frame_now_ms - last_frame_ms;
+        if (dt > 1000) {
+          frame_window.Reset();
+        } else {
+          frame_window.Add((uint32_t)dt);
+          if (frame_window.frames >= 300) {
+            const auto &reader_options = manga_reader::options();
+            const int reading_mode = reader_options.book_view
+                ? 2
+                : (reader_options.dual_screen
+                       ? 3
+                       : (orientation_utils::IsLandscape(
+                              app_.render_orientation)
+                              ? 1 : 0));
+            audit19::readerLog(
+                "r09_frame", -1,
+                "fps_x10=%u n=%u median_ms=%u p95_ms=%u max_ms=%u over33=%u "
+                "over50=%u mode=%d reading_mode=%d",
+                frame_window.FpsX10(), frame_window.frames,
+                frame_window.MedianMs(), frame_window.P95Ms(),
+                frame_window.max_ms, frame_window.over33, frame_window.over50,
+                (int)app_.GetMode(), reading_mode);
+            frame_window.Reset();
+          }
+        }
+      }
+      last_frame_ms = frame_now_ms;
+    }
     gspWaitForVBlank(); // Sync with display refresh to avoid tearing and control frame timing.
 #ifdef DSLIBRIS_PERF_TURN
     const u64 perf_frame_begin = perf_turn::Now();
@@ -259,8 +307,13 @@ int MainLoopController::RunMainLoop()
         extern int MangaTick15();
         if(app_.GetMode()==AppMode::Book){
           int transition=MangaTick15();
-          if(transition>0){app_.ShowLibraryView();app_.CloseBook();continue;}
-          if(transition<0 && app_.GetCurrentBook())app_.GetCurrentBook()->DrawCurrentCbzView(app_.ts.get());
+          if(transition>0){
+            bool switched=app_.TransitionChapter15();
+            if(!switched && app_.GetCurrentBook())
+              app_.GetCurrentBook()->DrawCurrentCbzView(app_.ts.get());
+          }else if(transition<0 && app_.GetCurrentBook()){
+            app_.GetCurrentBook()->DrawCurrentCbzView(app_.ts.get());
+          }
         }
 #endif
       }
@@ -279,7 +332,29 @@ int MainLoopController::RunMainLoop()
 
     case AppMode::Browser: {
       extern std::string MangaMenu();
+      auto &opt = manga_reader::options();
+      opt.orientation = orientation_utils::IsLandscape(app_.reader_layout.orientation)
+          ? orientation_utils::ORIENT_LANDSCAPE : orientation_utils::ORIENT_TURNED_LEFT;
+      opt.capable = app_.ts->IsWideTopScreenCapable();
+      opt.model = app_.ts->MangaModel();
+      opt.resolve();
       const std::string target = MangaMenu();
+      opt.finishReturn();
+      if (opt.orientation != app_.reader_layout.orientation ||
+          opt.wide != app_.prefs->fixed_layout_wide_top_screen) {
+        app_.SetOrientation(opt.orientation);
+        app_.prefs->fixed_layout_wide_top_screen = opt.wide;
+        app_.prefs->RequestWrite();
+        app_.prefs->FlushPendingWrite(true);
+      }
+      // R09C-BOOKVIEW: Manga3DS Settings requested the existing custom
+      // controls submenu. Return to Browser (Manga3DS Ajustes tab) afterward
+      // instead of treating this empty menu result as an exit request.
+      if (opt.request_controls) {
+        opt.request_controls = false;
+        app_.ShowControlsView(AppMode::Browser);
+        break;
+      }
       if (target.empty()) return 0;
       int openResult = -1;
       if(manga_online::IsVirtual(target)) {
@@ -310,6 +385,17 @@ int MainLoopController::RunMainLoop()
         break;
       if (app_.IsPrefsDirty())
         app_.PrefsDraw();
+      break;
+
+    case AppMode::PrefsControls:
+      if (app_.PrefsControlsHandleEvent(input)) {
+        if (app_.GetMode() == AppMode::PrefsControls)
+          app_.CloseControlsView();
+        app_.MarkPrefsDirty();
+        break;
+      }
+      if (app_.IsPrefsDirty())
+        app_.PrefsControlsDraw();
       break;
 
     case AppMode::PrefsFont:
@@ -372,7 +458,29 @@ int MainLoopController::RunMainLoop()
     }
     else
     {
+#ifdef __3DS__
+      auto &quality=manga_reader::options();
+      const auto before05=quality.panStart?osGetTime():0;
+#endif
       app_.PresentIfDirty();
+#ifdef __3DS__
+      if(quality.streamQueued && !app_.IsAppletSuspended() && aptIsActive() &&
+         (fixed_layout_gpu::WillDraw(app_.ts.get()) ||
+          fixed_layout_gpu::PresentationFailed(app_.ts.get())) &&
+         app_.GetMode()==AppMode::Book && app_.GetCurrentBook()){
+        quality.gpuFault=true;quality.panGpu=false;
+        fixed_layout_gpu::Software(app_.ts.get(),true);
+        app_.GetCurrentBook()->DrawCurrentCbzView(app_.ts.get());
+        app_.PresentIfDirty();
+        audit19::readerLog("r05_fallback",-1,"frame_failed=1");
+      }
+      quality.streamQueued=false;
+      if(quality.panStart){
+        const auto now=osGetTime();
+        manga_reader::motion(quality.panGpu).record(quality.panStart,before05,now,quality.lastPan);
+        quality.lastPan=now;quality.panStart=0;
+      }else quality.lastPan=0;
+#endif
     }
 #ifdef DSLIBRIS_PERF_TURN
     EmitPerfTurn(app_, input_mode, perf_vb_ticks, perf_turn::Now() - perf_frame_begin);
@@ -391,15 +499,17 @@ int MainLoopController::RunMainLoop()
 #endif
 
     // Present the input response before SD writes or non-preemptible jobs.
-    const bool leaving_prefs = input_mode == AppMode::Prefs &&
-                              app_.GetMode() != AppMode::Prefs;
+    const bool leaving_prefs =
+        (input_mode == AppMode::Prefs || input_mode == AppMode::PrefsControls) &&
+        app_.GetMode() != AppMode::Prefs && app_.GetMode() != AppMode::PrefsControls;
     bool wrote_prefs = false;
     if (!app_.IsAppletSuspended() && aptIsActive() &&
+        !manga_reader::options().postpone(osGetTime()) &&
         (leaving_prefs || (input.keys_down == 0 && input.keys_held == 0)))
       wrote_prefs = app_.prefs->FlushPendingWrite(leaving_prefs);
     if (!wrote_prefs && !app_.IsAppletSuspended() && aptIsActive() &&
         input.keys_down == 0 && input.keys_held == 0)
-      app_.FlushReadingStats(false);
+      if(!manga_reader::options().postpone(osGetTime()))app_.FlushReadingStats(false);
     if (!wrote_prefs && app_.GetMode() == AppMode::Browser &&
         input.keys_down == 0 && input.keys_held == 0 &&
         !debug_runtime::BrowserWarmupDisabled() &&

@@ -29,6 +29,7 @@
 #include "reader/reader_control_scheme.h"
 #include "shared/path_constants.h"
 #include "shared/orientation_utils.h"
+#include "manga_reader_options.h"
 #include "shared/utf8_utils.h"
 #include "settings/font_config_utils.h"
 #include "settings/prefs_style_value_utils.h"
@@ -130,6 +131,11 @@ void start(void *data, const XML_Char *name, const XML_Char **attr) {
     app->landscape = landscape;
     app->reader_layout.orientation = landscape ? orientation_utils::ORIENT_LANDSCAPE
                                  : app->portrait_orientation;
+    // R09-BOOKVIEW: Book View only lives in the portrait geometry.
+    manga_reader::options().book_view =
+        !landscape && p->prefs->fixed_layout_book_view;
+    manga_reader::options().dual_screen =
+        landscape && p->prefs->fixed_layout_dual_screen;
   } else if (!strcmp(name, "paragraph")) {
     const settings::ParagraphPreferences current = {
         app->reader_layout.paragraph_spacing, app->reader_layout.paragraph_indent, app->reader_layout.line_spacing,
@@ -353,6 +359,12 @@ void start(void *data, const XML_Char *name, const XML_Char **attr) {
       if (!strcmp(attr[i], "fixedLayoutRtl")) {
         p->prefs->fixed_layout_rtl = atoi(attr[i + 1]) != 0;
       }
+      if (!strcmp(attr[i], "bookView")) {
+        p->prefs->fixed_layout_book_view = atoi(attr[i + 1]) != 0;
+      }
+      if (!strcmp(attr[i], "dualScreen")) {
+        p->prefs->fixed_layout_dual_screen = atoi(attr[i + 1]) != 0;
+      }
       if (!strcmp(attr[i], "circlePadPageTurn")) {
         p->prefs->circle_pad_page_turn = atoi(attr[i + 1]) != 0;
       }
@@ -370,6 +382,72 @@ void start(void *data, const XML_Char *name, const XML_Char **attr) {
       if (!strcmp(attr[i], "controlsLandscape"))
         p->prefs->control_scheme_landscape =
             (uint8_t)ClampControlScheme(atoi(attr[i + 1]));
+      if (!strcmp(attr[i], "ctrlPageNext"))
+        p->prefs->ctrl_page_next =
+            (uint8_t)((atoi(attr[i + 1]) >= 0 &&
+                       atoi(attr[i + 1]) <= (int)reader_custom_bindings::PhysKey::KEY_NONE)
+                          ? atoi(attr[i + 1])
+                          : (int)reader_custom_bindings::PhysKey::KEY_NONE);
+      if (!strcmp(attr[i], "ctrlPagePrev"))
+        p->prefs->ctrl_page_prev =
+            (uint8_t)((atoi(attr[i + 1]) >= 0 &&
+                       atoi(attr[i + 1]) <= (int)reader_custom_bindings::PhysKey::KEY_NONE)
+                          ? atoi(attr[i + 1])
+                          : (int)reader_custom_bindings::PhysKey::KEY_NONE);
+      if (!strcmp(attr[i], "ctrlScrollNext"))
+        p->prefs->ctrl_scroll_next =
+            (uint8_t)((atoi(attr[i + 1]) >= 0 &&
+                       atoi(attr[i + 1]) <= (int)reader_custom_bindings::PhysKey::KEY_NONE)
+                          ? atoi(attr[i + 1])
+                          : (int)reader_custom_bindings::PhysKey::KEY_NONE);
+      if (!strcmp(attr[i], "ctrlScrollPrev"))
+        p->prefs->ctrl_scroll_prev =
+            (uint8_t)((atoi(attr[i + 1]) >= 0 &&
+                       atoi(attr[i + 1]) <= (int)reader_custom_bindings::PhysKey::KEY_NONE)
+                          ? atoi(attr[i + 1])
+                          : (int)reader_custom_bindings::PhysKey::KEY_NONE);
+      if (!strcmp(attr[i], "ctrlZoomIn"))
+        p->prefs->ctrl_zoom_in =
+            (uint8_t)((atoi(attr[i + 1]) >= 0 &&
+                       atoi(attr[i + 1]) <= (int)reader_custom_bindings::PhysKey::KEY_NONE)
+                          ? atoi(attr[i + 1])
+                          : (int)reader_custom_bindings::PhysKey::KEY_NONE);
+      if (!strcmp(attr[i], "ctrlZoomOut"))
+        p->prefs->ctrl_zoom_out =
+            (uint8_t)((atoi(attr[i + 1]) >= 0 &&
+                       atoi(attr[i + 1]) <= (int)reader_custom_bindings::PhysKey::KEY_NONE)
+                          ? atoi(attr[i + 1])
+                          : (int)reader_custom_bindings::PhysKey::KEY_NONE);
+      if (!strcmp(attr[i], "ctrlReadingMode"))
+        p->prefs->ctrl_reading_mode =
+            (uint8_t)((atoi(attr[i + 1]) >= 0 &&
+                       atoi(attr[i + 1]) <= (int)reader_custom_bindings::PhysKey::KEY_NONE)
+                          ? atoi(attr[i + 1])
+                          : (int)reader_custom_bindings::PhysKey::KEY_NONE);
+      if (!strcmp(attr[i], "ctrlReaderMenu"))
+        p->prefs->ctrl_reader_menu =
+            (uint8_t)((atoi(attr[i + 1]) >= 0 &&
+                       atoi(attr[i + 1]) <= (int)reader_custom_bindings::PhysKey::KEY_NONE)
+                          ? atoi(attr[i + 1])
+                          : (int)reader_custom_bindings::PhysKey::KEY_NONE);
+      if (!strcmp(attr[i], "ctrlChapterNext"))
+        p->prefs->ctrl_chapter_next =
+            (uint8_t)((atoi(attr[i + 1]) >= 0 &&
+                       atoi(attr[i + 1]) <= (int)reader_custom_bindings::PhysKey::KEY_NONE)
+                          ? atoi(attr[i + 1])
+                          : (int)reader_custom_bindings::PhysKey::KEY_NONE);
+      if (!strcmp(attr[i], "ctrlChapterPrev"))
+        p->prefs->ctrl_chapter_prev =
+            (uint8_t)((atoi(attr[i + 1]) >= 0 &&
+                       atoi(attr[i + 1]) <= (int)reader_custom_bindings::PhysKey::KEY_NONE)
+                          ? atoi(attr[i + 1])
+                          : (int)reader_custom_bindings::PhysKey::KEY_NONE);
+      if (!strcmp(attr[i], "ctrlExitReader"))
+        p->prefs->ctrl_exit_reader =
+            (uint8_t)((atoi(attr[i + 1]) >= 0 &&
+                       atoi(attr[i + 1]) <= (int)reader_custom_bindings::PhysKey::KEY_NONE)
+                          ? atoi(attr[i + 1])
+                          : (int)reader_custom_bindings::PhysKey::KEY_NONE);
       if (!strcmp(attr[i], "librarySortMode")) {
         int m = atoi(attr[i + 1]);
         if (m >= 0 && m < LIBRARY_SORT_COUNT)
@@ -529,6 +607,12 @@ int Prefs::Read() {
   fclose(fp);
   if (!result.ok)
     err = (int)result.error_code;
+  // R09B-BOOKVIEW: the stored preference is only active in portrait. Apply it
+  // here too, so a prefs file without a <screen> element keeps Book View.
+  manga_reader::options().book_view =
+      !app->landscape && fixed_layout_book_view;
+  manga_reader::options().dual_screen =
+      app->landscape && fixed_layout_dual_screen;
   return err;
 }
 
@@ -537,6 +621,101 @@ void Prefs::Apply() {
   if (swapshoulder) {
     std::swap(app->key.l, app->key.r);
     std::swap(app->key.zl, app->key.zr);
+  }
+}
+
+reader_custom_bindings::PhysKey Prefs::CtrlBinding(
+    reader_custom_bindings::CustomReaderAction action) const {
+  switch (action) {
+  case reader_custom_bindings::CustomReaderAction::PAGE_NEXT:
+    return (reader_custom_bindings::PhysKey)ctrl_page_next;
+  case reader_custom_bindings::CustomReaderAction::PAGE_PREV:
+    return (reader_custom_bindings::PhysKey)ctrl_page_prev;
+  case reader_custom_bindings::CustomReaderAction::SCROLL_NEXT:
+    return (reader_custom_bindings::PhysKey)ctrl_scroll_next;
+  case reader_custom_bindings::CustomReaderAction::SCROLL_PREV:
+    return (reader_custom_bindings::PhysKey)ctrl_scroll_prev;
+  case reader_custom_bindings::CustomReaderAction::ZOOM_IN:
+    return (reader_custom_bindings::PhysKey)ctrl_zoom_in;
+  case reader_custom_bindings::CustomReaderAction::ZOOM_OUT:
+    return (reader_custom_bindings::PhysKey)ctrl_zoom_out;
+  case reader_custom_bindings::CustomReaderAction::READING_MODE:
+    return (reader_custom_bindings::PhysKey)ctrl_reading_mode;
+  case reader_custom_bindings::CustomReaderAction::READER_MENU:
+    return (reader_custom_bindings::PhysKey)ctrl_reader_menu;
+  case reader_custom_bindings::CustomReaderAction::CHAPTER_NEXT:
+    return (reader_custom_bindings::PhysKey)ctrl_chapter_next;
+  case reader_custom_bindings::CustomReaderAction::CHAPTER_PREV:
+    return (reader_custom_bindings::PhysKey)ctrl_chapter_prev;
+  case reader_custom_bindings::CustomReaderAction::EXIT_READER:
+    return (reader_custom_bindings::PhysKey)ctrl_exit_reader;
+  default:
+    return reader_custom_bindings::PhysKey::KEY_NONE;
+  }
+}
+
+void Prefs::SetCtrlBinding(reader_custom_bindings::CustomReaderAction action,
+                           reader_custom_bindings::PhysKey key) {
+  switch (action) {
+  case reader_custom_bindings::CustomReaderAction::PAGE_NEXT:
+    ctrl_page_next = (uint8_t)key;
+    break;
+  case reader_custom_bindings::CustomReaderAction::PAGE_PREV:
+    ctrl_page_prev = (uint8_t)key;
+    break;
+  case reader_custom_bindings::CustomReaderAction::SCROLL_NEXT:
+    ctrl_scroll_next = (uint8_t)key;
+    break;
+  case reader_custom_bindings::CustomReaderAction::SCROLL_PREV:
+    ctrl_scroll_prev = (uint8_t)key;
+    break;
+  case reader_custom_bindings::CustomReaderAction::ZOOM_IN:
+    ctrl_zoom_in = (uint8_t)key;
+    break;
+  case reader_custom_bindings::CustomReaderAction::ZOOM_OUT:
+    ctrl_zoom_out = (uint8_t)key;
+    break;
+  case reader_custom_bindings::CustomReaderAction::READING_MODE:
+    ctrl_reading_mode = (uint8_t)key;
+    break;
+  case reader_custom_bindings::CustomReaderAction::READER_MENU:
+    ctrl_reader_menu = (uint8_t)key;
+    break;
+  case reader_custom_bindings::CustomReaderAction::CHAPTER_NEXT:
+    ctrl_chapter_next = (uint8_t)key;
+    break;
+  case reader_custom_bindings::CustomReaderAction::CHAPTER_PREV:
+    ctrl_chapter_prev = (uint8_t)key;
+    break;
+  case reader_custom_bindings::CustomReaderAction::EXIT_READER:
+    ctrl_exit_reader = (uint8_t)key;
+    break;
+  default:
+    break;
+  }
+  if (app) {
+    app->MarkPrefsDirty();
+    if (app->prefs)
+      app->prefs->RequestWrite();
+  }
+}
+
+void Prefs::ResetCtrlBindings() {
+  ctrl_page_next = (uint8_t)reader_custom_bindings::PhysKey::KEY_NONE;
+  ctrl_page_prev = (uint8_t)reader_custom_bindings::PhysKey::KEY_NONE;
+  ctrl_scroll_next = (uint8_t)reader_custom_bindings::PhysKey::KEY_NONE;
+  ctrl_scroll_prev = (uint8_t)reader_custom_bindings::PhysKey::KEY_NONE;
+  ctrl_zoom_in = (uint8_t)reader_custom_bindings::PhysKey::KEY_NONE;
+  ctrl_zoom_out = (uint8_t)reader_custom_bindings::PhysKey::KEY_NONE;
+  ctrl_reading_mode = (uint8_t)reader_custom_bindings::PhysKey::KEY_NONE;
+  ctrl_reader_menu = (uint8_t)reader_custom_bindings::PhysKey::KEY_NONE;
+  ctrl_chapter_next = (uint8_t)reader_custom_bindings::PhysKey::KEY_NONE;
+  ctrl_chapter_prev = (uint8_t)reader_custom_bindings::PhysKey::KEY_NONE;
+  ctrl_exit_reader = (uint8_t)reader_custom_bindings::PhysKey::KEY_NONE;
+  if (app) {
+    app->MarkPrefsDirty();
+    if (app->prefs)
+      app->prefs->RequestWrite();
   }
 }
 
@@ -752,12 +931,16 @@ int Prefs::Write() {
 #endif
   Appendf(&out, "<dslibris format=\"2\">\n");
   Appendf(&out,
-      "<option swapshoulder=\"%d\" time24h=\"%d\" showTimeRemaining=\"%d\" browserView=\"%s\" fixedLayoutRtl=\"%d\" fixedLayoutWideTopScreen=\"%d\" circlePadPageTurn=\"%d\" librarySortMode=\"%d\" disableEbookImages=\"%d\" controlsPortrait=\"%d\" controlsLandscape=\"%d\" dimScreensMin=\"%d\" screensOffMin=\"%d\" lastSeenVersion=\"%s\" />\n",
+      "<option swapshoulder=\"%d\" time24h=\"%d\" showTimeRemaining=\"%d\" browserView=\"%s\" fixedLayoutRtl=\"%d\" fixedLayoutWideTopScreen=\"%d\" bookView=\"%d\" dualScreen=\"%d\" circlePadPageTurn=\"%d\" librarySortMode=\"%d\" disableEbookImages=\"%d\" controlsPortrait=\"%d\" controlsLandscape=\"%d\" dimScreensMin=\"%d\" screensOffMin=\"%d\" lastSeenVersion=\"%s\" ctrlPageNext=\"%d\" ctrlPagePrev=\"%d\" ctrlScrollNext=\"%d\" ctrlScrollPrev=\"%d\" ctrlZoomIn=\"%d\" ctrlZoomOut=\"%d\" ctrlReadingMode=\"%d\" ctrlReaderMenu=\"%d\" ctrlChapterNext=\"%d\" ctrlChapterPrev=\"%d\" ctrlExitReader=\"%d\" />\n",
           swapshoulder, time24h,
       show_time_remaining ? 1 : 0,
           browser_view_utils::ToPrefValue(browser_view_mode),
           fixed_layout_rtl ? 1 : 0,
           fixed_layout_wide_top_screen ? 1 : 0,
+          // R09B-BOOKVIEW: persist the user's choice, not the temporary
+          // runtime flag (a landscape layout must not erase the preference).
+          fixed_layout_book_view ? 1 : 0,
+          fixed_layout_dual_screen ? 1 : 0,
           circle_pad_page_turn ? 1 : 0,
           static_cast<int>(library_sort_mode),
           disable_ebook_images ? 1 : 0,
@@ -765,7 +948,13 @@ int Prefs::Write() {
           (int)control_scheme_landscape,
           (int)dim_screens_min,
           (int)screens_off_min,
-          XmlEscapeAttr(last_seen_version.c_str()).c_str());
+          XmlEscapeAttr(last_seen_version.c_str()).c_str(),
+          (int)ctrl_page_next, (int)ctrl_page_prev,
+          (int)ctrl_scroll_next, (int)ctrl_scroll_prev,
+          (int)ctrl_zoom_in, (int)ctrl_zoom_out,
+          (int)ctrl_reading_mode, (int)ctrl_reader_menu,
+          (int)ctrl_chapter_next, (int)ctrl_chapter_prev,
+          (int)ctrl_exit_reader);
   Appendf(&out,
           "\t<screen colorMode=\"%d\" flip=\"%d\" landscape=\"%d\" />\n",
           ts ? ts->GetColorMode() : 0,
@@ -1054,10 +1243,23 @@ void Prefs::Init() {
   browser_view_mode = BROWSER_VIEW_GALLERY;
   fixed_layout_rtl = false;
   fixed_layout_wide_top_screen = false;
+  fixed_layout_book_view = false;
+  fixed_layout_dual_screen = false;
   circle_pad_page_turn = true;
   disable_ebook_images = false;
   control_scheme_portrait = CONTROL_SCHEME_DEFAULT;
   control_scheme_landscape = CONTROL_SCHEME_DEFAULT;
+  ctrl_page_next = (uint8_t)reader_custom_bindings::PhysKey::KEY_NONE;
+  ctrl_page_prev = (uint8_t)reader_custom_bindings::PhysKey::KEY_NONE;
+  ctrl_scroll_next = (uint8_t)reader_custom_bindings::PhysKey::KEY_NONE;
+  ctrl_scroll_prev = (uint8_t)reader_custom_bindings::PhysKey::KEY_NONE;
+  ctrl_zoom_in = (uint8_t)reader_custom_bindings::PhysKey::KEY_NONE;
+  ctrl_zoom_out = (uint8_t)reader_custom_bindings::PhysKey::KEY_NONE;
+  ctrl_reading_mode = (uint8_t)reader_custom_bindings::PhysKey::KEY_NONE;
+  ctrl_reader_menu = (uint8_t)reader_custom_bindings::PhysKey::KEY_NONE;
+  ctrl_chapter_next = (uint8_t)reader_custom_bindings::PhysKey::KEY_NONE;
+  ctrl_chapter_prev = (uint8_t)reader_custom_bindings::PhysKey::KEY_NONE;
+  ctrl_exit_reader = (uint8_t)reader_custom_bindings::PhysKey::KEY_NONE;
   dim_screens_min = 3;
   screens_off_min = 10;
   last_seen_version.clear();

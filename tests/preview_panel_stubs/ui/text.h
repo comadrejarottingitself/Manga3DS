@@ -9,6 +9,8 @@ typedef uint16_t u16;
 // Pixel-backed Text substitute for the preview panel's real drawing boundary.
 class Text {
 public:
+  int MangaModel() const {return 5;}
+  bool IsWideTopScreenCapable() const { return true; }
   int width, height, stride, color_mode, orientation;
   u16 *screenleft, *screenright, *screen;
   bool screenright_dirty, screenleft_dirty;

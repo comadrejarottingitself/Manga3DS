@@ -29,6 +29,8 @@ struct AdoptedTransferSource {
  uint64_t started = 0;
 };
 bool InitNetwork();
+// Attach the process-wide DNS/TLS-session share. Never shares live connections.
+void AttachShare(void *handle);
 bool IsVirtual(const std::string &path);
 void Prepare(const std::string &file, const std::string &chapter, const std::vector<std::string> &urls);
 // Only menu code touches these callbacks. Host-only stubs leave them empty.
@@ -40,6 +42,9 @@ inline bool WarmPage(const std::string &chapter,const std::string &url){
 using ReleaseHook = void (*)();
 inline ReleaseHook &releaseHook(){static ReleaseHook f=nullptr;return f;}
 inline void DropPending(){if(releaseHook())releaseHook()();}
+using InvalidateHook = void (*)(const std::string &);
+inline InvalidateHook &invalidateHook(){static InvalidateHook f=nullptr;return f;}
+inline void InvalidateIndex(const std::string &chapter){if(invalidateHook())invalidateHook()(chapter);}
 using AdoptHook = bool (*)(AdoptedTransferSource &);
 // Inline hook keeps standalone tests that stub manga_online link-compatible.
 inline AdoptHook &adoptHook() { static AdoptHook hook = nullptr; return hook; }
@@ -48,7 +53,7 @@ inline bool AdoptTransfer(AdoptedTransferSource &src) {
  return hook ? hook(src) : false;
 }
 bool Index(const std::string &path, std::vector<CbzPageEntry> *entries);
-bool Prime15(const std::string &chapter,const std::string &url,const std::string &data);
+bool Prime15(const std::string &chapter,const std::string &url,std::string data);
 bool CachedPage(const CbzPageEntry &entry);
 bool Read(const CbzPageEntry &entry, std::vector<unsigned char> *out, size_t max_bytes, const std::atomic<bool> *cancelFlag=nullptr, Connection *connection=nullptr);
 }

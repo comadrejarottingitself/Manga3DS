@@ -1,3 +1,4 @@
+#include "formats/cbz/manga_detail.h"
 #include "formats/common/fixed_layout_tile_grid_utils.h"
 #include "formats/common/fixed_layout_blit_utils.h"
 #include "formats/common/raster_image_source.h"
@@ -109,6 +110,14 @@ int main() {
         w, h, 0, 0, w, h, true);
     assert(fixed_layout_blit_utils::ScaleRgb8Preview(source, 7, 5, preview.data()));
     assert(preview == old_preview);
+    for(int strength : {1,2}) {
+      auto filtered=source; filtered.ink=strength;
+      auto cpu=converted;
+      assert(manga_detail::sharpen(cpu.data(),cpu.size(),w,h,strength));
+      assert(SwizzleChunk(tiles[0],cpu.data(),cpu.size(),w,w,h,0,expected.size(),expected.data()));
+      assert(SwizzleRgb8Chunk(tiles[0],filtered,0,tiled.size(),tiled.data()));
+      assert(tiled==expected);
+    }
     auto invalid = source;
     invalid.byte_count = 1;
     assert(!SwizzleRgb8Chunk(tiles[0], invalid, 0, 64, tiled.data()));

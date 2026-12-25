@@ -56,7 +56,7 @@ run_scenario() {
   local name="$1" dir="$2"
   mkdir -p "$dir/sdmc:/3ds/manga3ds/cache" "$dir/sdmc:/3ds/manga3ds/book" \
            "$dir/romfs:"
-  cp "$OUT/certs/cert.pem" "$dir/romfs:/ca.pem"
+  cp "${AUDIT23_CA_FILE:-$OUT/certs/cert.pem}" "$dir/romfs:/ca.pem"
   : > "$OUT/stats"
   echo "=== AUDIT23 scenario: $name ==="
   (
@@ -71,7 +71,7 @@ if [ -n "${AUDIT23_ONLY:-}" ]; then
   echo "PASS audit23 host suite: $AUDIT23_ONLY"
   exit 0
 fi
-for name in repair21 restart21 menu_fast menu_idle menu_limits deadline stall20 three_changed partialindex-trickle abandoned retryonce; do
+for name in repeat06 repair21 restart21 menu_fast menu_idle menu_limits deadline stall20 three_changed partialindex-trickle abandoned retryonce disk_index; do
   run_scenario "$name" "$OUT/$name"
 done
 run_scenario saved_reused_index "$OUT/saved_reused_index"
@@ -85,6 +85,10 @@ run_scenario slow_interrupt_cancel "$OUT/slow_interrupt_cancel"
 run_scenario rapid_pages_selection "$OUT/rapid_pages_selection"
 run_scenario chapters_local "$OUT/chapters_local"
 run_scenario memory_covers "$OUT/memory_covers"
+run_scenario remanga "$OUT/remanga"
+run_scenario mangalib "$OUT/mangalib"
+run_scenario recovery_ru "$OUT/recovery_ru"
+run_scenario r08e1_switch "$OUT/r08e1_switch"
 
 mkdir -p "$OUT/reopen/sdmc:/3ds/manga3ds/cache" \
          "$OUT/reopen/sdmc:/3ds/manga3ds/book" "$OUT/reopen/romfs:"

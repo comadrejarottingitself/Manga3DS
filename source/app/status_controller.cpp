@@ -21,6 +21,7 @@
 #include "app/status_layout_utils.h"
 #include "reader/reader_controls.h"
 #include "book/book.h"
+#include "manga_reader_options.h"
 #include "book/page.h"
 #include "shared/app_flow_utils.h"
 #include "shared/battery_utils.h"
@@ -260,8 +261,12 @@ void StatusController::UpdateStatus()
     }
     app_.ts->margin.bottom = saved_bottom_margin;
   }
+  // Book View gives the bottom screen to the second page; the minimal HUD
+  // would erase part of it, so it is skipped in that mode only.
   else if (mode == AppMode::Book &&
-      UsesFixedLayoutMinimalHud(current_book))
+      UsesFixedLayoutMinimalHud(current_book) &&
+      !((manga_reader::options().book_view ||
+         manga_reader::options().dual_screen) && current_book->IsCbz()))
   {
     app_.ts->SetScreen(app_.ts->screenright);
     const int screen_width = app_.ts->LogicalWidth();

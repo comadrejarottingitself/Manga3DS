@@ -2,8 +2,9 @@
 // Software BGR framebuffer, manga-specific actions and black theme.
 
 map<string,Pixels> art;
-map<string,string> images,synopsis,owners;
-List visible,feed,feedK;
+static hero_cover::State heroCover;
+map<string,string> images,coverFallback,synopsis,owners;
+List visible,feed,feedK,feedR,feedM;
 string query;
 int tab=0;
 string idof(string u){
@@ -11,15 +12,18 @@ string idof(string u){
  return to_string(h);
 }
 string thumb(string u){return paths::GetCacheBaseDir()+"/m"+idof(u)+".rgb";}
-void remember(string file,string u){owners[file]=u;save("ref"+idof(file),{u});}
+string reliableAlternateFor(const string&u);
+void remember(string file,string u,string chapter="",bool deferLibrarySave=false){owners[file]=u;save("ref"+idof(file),chapter.empty()?List{u}:List{u,chapter});libraryDownload(file,u,chapter,deferLibrarySave);}
 string owner(string s){
  if(starts(s,"https://"))return s;
  if(!owners.count(s)){auto v=load("ref"+idof(s));owners[s]=v.empty()?s:v.front();}
  return owners[s];
 }
 string titleOf(string s){
- string t=pretty(last(s));
- if(starts(s,K+"/"))t=t.substr(0,t.rfind('.'));
+ char prov=providerOf(s);
+ string raw=prov=='I'?seriesIdSlug(s):prov=='R'?last(withoutSlash(s)):last(s);
+ string t=pretty(raw);
+ if(prov=='K'&&t.find('.')!=string::npos)t=t.substr(0,t.rfind('.'));
  if(t.size()>4&&t.substr(t.size()-4)==".cbz")t.resize(t.size()-4);
  for(size_t i=0;i<t.size();i++)if(!i||t[i-1]==' ')t[i]=toupper((unsigned char)t[i]);
  return t;
@@ -75,6 +79,25 @@ string coverUrl(string url,const string&b){
  return url;
 }
 string extractCoverUrl(const string&html,const string&b){
+ const char prov=providerOf(b);
+ if(prov=='L'){
+  size_t at=html.find("lc-cover-lg");
+  if(at!=string::npos){
+   size_t img=html.find("<img",at);
+   if(img!=string::npos&&img<at+1200){
+    auto e=tagEnd(html,img);
+    if(e!=string::npos){string u=coverUrl(attr(html.substr(img,e-img),"src"),b);if(!u.empty())return u;}
+   }
+  }
+ }
+ if(prov=='I'){
+  size_t at=0;
+  while((at=html.find("https://cdn1.intomanga.com/i/m/",at))!=string::npos){
+   size_t e=at;while(e<html.size()&&html[e]!='"'&&html[e]!='\''&&html[e]!='<'&&html[e]!=' '&&html[e]!='\\')e++;
+   string u=coverUrl(html.substr(at,e-at),b);if(!u.empty())return u;
+   at=e+1;
+  }
+ }
  for(auto key:{"og:image","og:image:secure_url","twitter:image","twitter:image:src"}){
   string u=coverUrl(meta(html,key),b);
   if(!u.empty())return u;
@@ -102,17 +125,22 @@ string firstImageUrl(const string&block,const string&b){
  while(i<block.size()){
   size_t tagPos=block.find('<',i);if(tagPos==string::npos)break;
   size_t namePos=tagPos+1;
-  bool img=startsI(block,namePos,"img")||startsI(block,namePos,"source");
+  bool img=startsI(block,namePos,"img");
   if(!img){i=tagPos+1;continue;}
   size_t end=tagEnd(block,tagPos);if(end==string::npos)break;
   string tag=block.substr(tagPos,end-tagPos);i=end+1;
   string u;
-  for(auto key:{"data-src","data-lazy-src","data-original","data-echo","data-url","data-bg","src"}){
+  for(auto key:{"data-src","data-lazy-src","data-lazy","lazy-src","data-original","data-echo","data-url","data-bg","src"}){
    u=coverUrl(attr(tag,key),b);if(!u.empty())break;
   }
   if(u.empty()){
    string set=attr(tag,"data-srcset");if(set.empty())set=attr(tag,"srcset");
    if(!set.empty())u=coverUrl(srcsetUrl(set),b);
+  }
+  // MangaKatana lazy covers are WebP with a JPEG twin: use JPEG when present.
+  if(starts(u,K+"/imgs/cover/")&&u.size()>5&&u.compare(u.size()-5,5,".webp")==0){
+   string jpg=u.substr(0,u.size()-5)+".jpg";
+   u=jpg;
   }
   if(!u.empty())return u;
  }
@@ -129,6 +157,10 @@ void discover(const string&html,const string&b){
   pos=end+1;
   if(starts(u,"/"))u=b+u;
   if(!u.empty() && u.back()=='/')u.pop_back();
+  // LeerCapitulo result URLs keep a trailing slash in links(); use the same
+  // canonical key here so discover(), images and cover() always agree.
+  if(b==L && series(u,b))u=withoutSlash(u)+"/";
+  else if(!series(u,b))continue;
   if(!series(u,b))continue;
   size_t limit=min(html.size(),pos+4096);
   string block=html.substr(pos,limit-pos);
@@ -188,20 +220,30 @@ void flushOne(){
 }
 bool installCover(const string &u,Pixels &pix){
  if(pix.size()!=policy::kThumbBytes)return false;
+ // A new real source thumbnail supersedes any previous high version.
+ heroCover.invalidate(u);
  if(pendingWrites.size()>=12)pendingWrites.erase(pendingWrites.begin());
  pendingWrites[u]=pix;
  makeRoomForArt(u);art[u]=move(pix);return true;
 }
-bool decodeCover(string u,const string&bytes){
- Pixels pix;
- return makeThumbnail(bytes,pix) && installCover(u,pix);
+bool decodeCover(string u,const string&bytes,bool existingLocal=false){
+ Pixels pix,high;
+ // Local first-page recovery already reads and decodes the original image
+ // on this path. Reuse that RGB raster; no additional SD read, network or
+ // full decode. WebP would need another decode, so skip optional quality
+ // on this synchronous legacy path.
+ bool enhance=existingLocal&&heroCover.selected(u)&&
+  !(bytes.size()>=12&&bytes.compare(0,4,"RIFF")==0&&bytes.compare(8,4,"WEBP")==0);
+ if(!makeThumbnail(bytes,pix,enhance?&high:nullptr)||!installCover(u,pix))return false;
+ if(enhance)heroCover.publish(u,high);
+ return true;
 }
 void cacheRead(string u){
  if(art.count(u)){ages[u]=++sequence;return;}
  u64 t=osGetTime();
  if(missing.count(u)&&missing[u]>t)return;
  FILE*f=fopen(thumb(u).c_str(),"rb");
- if(!f){if(missing.size()>128)missing.clear();missing[u]=t+2000;return;}
+ if(!f){if(missing.size()>128)missing.clear();missing[u]=t+10000;return;}
  Pixels v(policy::kThumbBytes);
  bool ok=fread(v.data(),1,v.size(),f)==v.size()&&fgetc(f)==EOF;
  fclose(f);
@@ -271,7 +313,8 @@ struct ThumbWriter13 {
  }
 };
 struct Decoder12{
- Pixels decoded;
+ Pixels decoded,high;
+ bool wantHigh=false,qualityOnly=false;
  string bytes;
 #ifdef __3DS__
  Thread job=nullptr;
@@ -284,17 +327,17 @@ struct Decoder12{
    int action=d.state.load(memory_order_acquire);
    if(action==3)return;
    if(action!=1)continue;
-   makeThumbnail(d.bytes,d.decoded);
+   makeThumbnail(d.bytes,d.decoded,d.wantHigh?&d.high:nullptr,d.qualityOnly);
    d.state.store(2,memory_order_release);
   }
  }
- bool start(string&src){
+ bool start(string&src,bool hero=false,bool onlyHigh=false){
   if(!job){
    LightEvent_Init(&wake,RESET_STICKY);
    job=threadCreate(run,this,384u*1024u,0x31,-2,false);
   }
   if(!job)return false;
-  bytes.swap(src);decoded.clear();
+  bytes.swap(src);decoded.clear();high.clear();wantHigh=hero;qualityOnly=onlyHigh;
   state.store(1,memory_order_release);LightEvent_Signal(&wake);return true;
  }
  bool done(bool wait){
@@ -324,16 +367,24 @@ struct CoverRetry12 {
 struct Loader{
  CoverRetry12 &retry;
  explicit Loader(CoverRetry12& shared):retry(shared){}
- CURLM*m=nullptr;CURL*h=nullptr;string data,key;bool metadata=false;set<string> attempted;
+ CURLM*m=nullptr;bool ownsMulti=false;CURL*h=nullptr;string data,key;bool metadata=false;set<string> attempted;
+ bool completed=false;CURLcode completedRc=CURLE_OK;
  Decoder12 *worker=nullptr;
- bool decoding=false,queued=false;
+ bool decoding=false,queued=false,heroOnly=false;
  u64 started=0;
+ void setSharedMulti(CURLM*shared){m=shared;ownsMulti=false;}
  bool finish(bool wait){
 #ifdef __3DS__
   if(decoding && worker->done(wait)){
    decoding=false;worker->bytes.swap(data);
    metric("decode",key,started);
-   if(installCover(key,worker->decoded)){attempted.erase(key);return true;}
+   if(heroOnly){
+    attempted.erase(key);
+    return heroCover.publish(key,worker->high);
+   }
+   if(installCover(key,worker->decoded)){
+    heroCover.publish(key,worker->high);attempted.erase(key);return true;
+   }
    return decodeFailed();
   }
 #endif
@@ -341,14 +392,18 @@ struct Loader{
  }
  void clear(){
   finish(true);
+  completed=false;completedRc=CURLE_OK;
   if(queued){queued=false;attempted.erase(key);}
-  if(h){attempted.erase(key);curl_multi_remove_handle(m,h);curl_easy_cleanup(h);h=nullptr;}}
- ~Loader(){clear();if(m)curl_multi_cleanup(m);}
- bool tick(Network&net,bool home,bool homeK,const string&other,const string&third,bool busy){
+  if(h){attempted.erase(key);if(m)curl_multi_remove_handle(m,h);curl_easy_cleanup(h);h=nullptr;}}
+ ~Loader(){clear();if(ownsMulti&&m)curl_multi_cleanup(m);}
+ bool tick(Network&net,bool home,bool homeK,const string&other,const string&third,bool busy,bool remangaHome=false,bool mangalibHome=false){
   if(decoding)return finish(false);
+  // A quality-only transfer/queued job is disposable on focus change.
+  // Never wait for CURL completion just to polish a card user left.
+  if(heroOnly&&(h||queued)&&!heroCover.selected(key)){clear();return false;}
   if(queued)return dispatch(busy);
   if(!h){
-   key="";metadata=false;
+   key="";metadata=false;heroOnly=false;
    for(auto&u:visible)if(u!=other&&u!=third&&artFor(u).empty()&&images.count(u)&&!attempted.count(u)&&retry.retryAfter[u]<=osGetTime()){key=u;break;}
    if(key.empty() && tab!=3)for(const auto &u:visible){
     if(u!=other&&u!=third&&artFor(u).empty() && series(u,base(u)) && !images.count(u) &&
@@ -358,53 +413,131 @@ struct Loader{
    }
    if(key.empty()&&home&&!attempted.count("@")&&retry.retryAfter["@"]<=osGetTime())key="@";
    if(key.empty()&&homeK&&!attempted.count("@K")&&retry.retryAfter["@K"]<=osGetTime())key="@K";
+   if(key.empty()&&remangaHome&&!attempted.count("@R")&&retry.retryAfter["@R"]<=osGetTime())key="@R";
+   if(key.empty()&&mangalibHome&&!attempted.count("@M")&&retry.retryAfter["@M"]<=osGetTime())key="@M";
+   // Only after all ordinary visible-cover and feed work has a lane.
+   // Requires existing image URL and stable selection; no metadata fetch
+   // just to sharpen an old disk thumbnail, bounded rate/cooldown globally.
+   if(key.empty()&&tab!=4&&other.empty()&&third.empty()&&!busy&&
+      all_of(visible.begin(),visible.end(),[](const string& u){return !artFor(u).empty();})){
+    const string& focus=heroCover.focus;const uint32_t now=(uint32_t)osGetTime();
+    if(focus!=other&&focus!=third&&find(visible.begin(),visible.end(),focus)!=visible.end()&&
+       !artFor(focus).empty()&&images.count(focus)&&!images[focus].empty()&&
+       heroCover.eligible(focus,now)){
+     key=focus;heroOnly=true;heroCover.attempt(key,now);
+    }
+   }
    if(key.empty()||key==other||key==third)return false;
    started=osGetTime();
    attempted.insert(key);if(!net.init()){attempted.erase(key);retry.retryAfter[key]=osGetTime()+30000;return false;}
-   if(!m)m=curl_multi_init();
+   if(!m){m=curl_multi_init();ownsMulti=true;if(m)curl_multi_setopt(m,CURLMOPT_MAXCONNECTS,6L);}
    if(!m){attempted.erase(key);return false;}
-   h=curl_easy_duphandle(net.h);if(!h){attempted.erase(key);return false;}data.clear();
-   curl_easy_setopt(h,CURLOPT_URL,key=="@"?P.c_str():key=="@K"?K.c_str():metadata?key.c_str():images[key].c_str());
-   curl_easy_setopt(h,CURLOPT_REFERER,key=="@"?P.c_str():key=="@K"?K.c_str():key.c_str());
+   h=curl_easy_duphandle(net.h);if(!h){attempted.erase(key);return false;}data.clear();completed=false;completedRc=CURLE_OK;
+   manga_online::AttachShare(h);
+   const string feedUrl=string(RAPI)+"/api/v2/search/catalog/?ordering=-chapter_date&page=1&count=24";
+   const string feedMUrl=string(MAPI)+"/api/manga?sort_by=last_chapter_at&sort_type=desc&page=1";
+   const string fetchUrl=key=="@"?P:key=="@K"?K:key=="@R"?feedUrl:key=="@M"?feedMUrl:metadata&&providerOf(key)=='R'?remangaApiUrl(key):metadata&&providerOf(key)=='M'?mangaLibApiUrl(key):metadata?key:images[key];
+   curl_easy_setopt(h,CURLOPT_URL,fetchUrl.c_str());
+   curl_easy_setopt(h,CURLOPT_REFERER,key=="@"?P.c_str():key=="@K"?K.c_str():key=="@R"||providerOf(key)=='R'?RSITE.c_str():key=="@M"||providerOf(key)=='M'?MSITE.c_str():key.c_str());
    curl_easy_setopt(h,CURLOPT_WRITEFUNCTION,receiveCover);
    curl_easy_setopt(h,CURLOPT_WRITEDATA,&data);
    curl_easy_setopt(h,CURLOPT_NOPROGRESS,1L);
-   curl_easy_setopt(h,CURLOPT_CONNECTTIMEOUT,8L);
+   curl_easy_setopt(h,CURLOPT_CONNECTTIMEOUT,6L);
+   curl_easy_setopt(h,CURLOPT_LOW_SPEED_LIMIT,1024L);
+   curl_easy_setopt(h,CURLOPT_LOW_SPEED_TIME,6L);
+   curl_easy_setopt(h,CURLOPT_DNS_CACHE_TIMEOUT,300L);
    curl_easy_setopt(h,CURLOPT_TIMEOUT,12L);
    curl_easy_setopt(h,CURLOPT_NOSIGNAL,1L);
    curl_easy_setopt(h,CURLOPT_MAXFILESIZE,2097152L);
    if(curl_multi_add_handle(m,h)!=CURLM_OK){clear();return false;}
+   return false;
   }
-  int running=0;curl_multi_perform(m,&running);if(running)return false;
-  int pending;auto msg=curl_multi_info_read(m,&pending);long status=0;curl_easy_getinfo(h,CURLINFO_RESPONSE_CODE,&status);
-  bool ok=msg&&msg->data.result==CURLE_OK&&status==200;
-  if(!ok){audit19::coverf("cover_http open_id=%llu kind=%s id=%s curl=%d status=%ld bytes=%lu\n",(unsigned long long)audit19::currentId(),metadata?"detail":key[0]=='@'?"feed":"image",idof(key).c_str(),msg?(int)msg->data.result:-1,status,(unsigned long)data.size());}
+  CURLcode rc=CURLE_OK;
+  if(ownsMulti){
+   int running=0;curl_multi_perform(m,&running);if(running)return false;
+   int pending;auto msg=curl_multi_info_read(m,&pending);
+   if(!msg)return false;
+   rc=msg->data.result;
+  }else{
+   if(!completed)return false;
+   rc=completedRc;completed=false;
+  }
+  long status=0;curl_easy_getinfo(h,CURLINFO_RESPONSE_CODE,&status);
+  double dns=0,tcp=0,tls=0,first=0,total=0;long conns=0,redirs=0;
+  curl_easy_getinfo(h,CURLINFO_NAMELOOKUP_TIME,&dns);
+  curl_easy_getinfo(h,CURLINFO_CONNECT_TIME,&tcp);
+  curl_easy_getinfo(h,CURLINFO_APPCONNECT_TIME,&tls);
+  curl_easy_getinfo(h,CURLINFO_STARTTRANSFER_TIME,&first);
+  curl_easy_getinfo(h,CURLINFO_TOTAL_TIME,&total);
+  curl_easy_getinfo(h,CURLINFO_NUM_CONNECTS,&conns);
+  curl_easy_getinfo(h,CURLINFO_REDIRECT_COUNT,&redirs);
+  bool ok=rc==CURLE_OK&&status==200;
+  manga_net::RecordHttp((uint64_t)data.size(),conns,redirs,
+    rc==CURLE_OPERATION_TIMEDOUT,false,
+    long(dns*1000),long(tcp*1000),long(tls*1000),long(first*1000),long(total*1000),ok,
+    rc==CURLE_ABORTED_BY_CALLBACK);
+  if(!ok){audit19::coverf("cover_http open_id=%llu kind=%s id=%s curl=%d status=%ld bytes=%lu new=%ld dns_ms=%ld connect_ms=%ld tls_ms=%ld total_ms=%ld\n",(unsigned long long)audit19::currentId(),metadata?"detail":key[0]=='@'?"feed":"image",idof(key).c_str(),(int)rc,status,(unsigned long)data.size(),conns,long(dns*1000),long(tcp*1000),long(tls*1000),long(total*1000));}
   metric(ok?"http":"http_error",key,started);
-  const bool dnsFailure=msg && msg->data.result==CURLE_COULDNT_RESOLVE_HOST;
+  const bool dnsFailure=rc==CURLE_COULDNT_RESOLVE_HOST;
   clear();
+  if(heroOnly&&!ok)return false; // quality-only failures never change URLs or baseline retry policy
   if(dnsFailure && retry.dnsRetried.insert(key).second){
    retry.retryAfter[key]=osGetTime()+1500;
    return false;
   }
   if(ok)retry.dnsRetried.erase(key);
   if(!ok){
+   if(!metadata && key[0]!='@'){
+    auto fb=coverFallback.find(key);
+    if(fb!=coverFallback.end()&&!fb->second.empty()&&fb->second!=images[key]){
+     images[key]=fb->second;coverFallback.erase(fb);retry.retryAfter[key]=osGetTime()+800;
+     audit19::coverf("cover_fallback open_id=%llu id=%s\n",(unsigned long long)audit19::currentId(),idof(key).c_str());
+     return false;
+    }
+   }
    if(!metadata && key[0]!='@' && retry.refreshed.insert(key).second){
     images.erase(key);retry.retryAfter[key]=osGetTime()+1000;
    }else retry.retryAfter[key]=osGetTime()+30000;
    return false;
   }
-  if(metadata){
+    if(metadata){
    retry.refreshed.insert(key);
+   if(providerOf(key)=='R'){
+    RemangaTitleInfo info;
+    if(remangaParseTitle(data,info)&&!info.cover.empty())images[key]=info.cover;
+    else retry.retryAfter[key]=osGetTime()+60000;
+    return false;
+   }
+   if(providerOf(key)=='M'){
+    MangaLibTitleInfo info;
+    if(mangaLibParseTitle(data,info)&&!info.cover.empty())images[key]=info.cover;
+    else retry.retryAfter[key]=osGetTime()+60000;
+    return false;
+   }
    string image=extractCoverUrl(data,base(key));
    if(image.empty()){
     discover(data,base(key));
     if(!images.count(key))retry.retryAfter[key]=osGetTime()+60000;
    }else images[key]=image;
    return false;
-  }
+ }
   attempted.insert(key);
   if(key=="@"){discover(data,P);auto incoming=links(data,P);if(incoming.empty())return false;feed=move(incoming);if(feed.size()>24)feed.resize(24);if(!feed.empty())save("feedP",feed);return true;}
   if(key=="@K"){discover(data,K);auto incoming=links(data,K);if(incoming.empty())return false;feedK=move(incoming);if(feedK.size()>24)feedK.resize(24);if(!feedK.empty())save("feedK",feedK);return true;}
+  if(key=="@R"){
+   vector<RemangaCard> cards;if(!remangaParseCards(data,cards)||cards.empty())return false;
+   List incoming;
+   for(const auto &card:cards){incoming.push_back(card.url);if(!card.cover.empty())images[card.url]=card.cover;}
+   feedR=move(incoming);if(feedR.size()>24)feedR.resize(24);
+   if(feedR.empty())return false;save("feedR",feedR);return true;
+  }
+  if(key=="@M"){
+   vector<MangaLibCard> cards;if(!mangaLibParseCards(data,cards)||cards.empty())return false;
+   List incoming;
+   for(const auto &card:cards){incoming.push_back(card.url);if(!card.cover.empty())images[card.url]=card.cover;}
+   feedM=move(incoming);if(feedM.size()>24)feedM.resize(24);
+   if(feedM.empty())return false;save("feedM",feedM);return true;
+  }
   queued=true;
   return dispatch(busy);
  }
@@ -412,15 +545,27 @@ struct Loader{
   if(busy)return false;
   queued=false;started=osGetTime();
 #ifdef __3DS__
-  if(worker->start(data)){decoding=true;return false;}
+  if(heroOnly&&!heroCover.selected(key)){attempted.erase(key);return false;}
+  const bool enhance=heroOnly||heroCover.selected(key);
+  if(enhance)heroCover.attempt(key,(uint32_t)osGetTime());
+  if(worker->start(data,enhance,heroOnly)){decoding=true;return false;}
+  // Never run an optional high-resolution upgrade on the UI thread.
+  if(heroOnly){attempted.erase(key);return false;}
   // Avoid running AV1 on the smaller UI stack.
   if(data.size()>=8 && data.compare(4,4,"ftyp")==0)return decodeFailed();
 #endif
+  if(heroOnly){attempted.erase(key);return false;}
   if(decodeCover(key,data)){attempted.erase(key);return true;}
   return decodeFailed();
  }
  bool decodeFailed(){
   attempted.erase(key);
+  auto fb=coverFallback.find(key);
+  if(key.size()>1&&key[0]!='@'&&fb!=coverFallback.end()&&!fb->second.empty()&&fb->second!=images[key]){
+   images[key]=fb->second;coverFallback.erase(fb);retry.retryAfter[key]=osGetTime()+800;
+   audit19::coverf("cover_fallback open_id=%llu id=%s reason=decode\n",(unsigned long long)audit19::currentId(),idof(key).c_str());
+   return false;
+  }
   char sig[25]={};
   for(size_t i=0;i<min(size_t(12),data.size());++i)snprintf(sig+2*i,3,"%02x",(unsigned char)data[i]);
   audit19::coverf("cover_decode open_id=%llu id=%s bytes=%lu signature=%s\n",
@@ -435,11 +580,12 @@ struct Covers12{
  Decoder12 worker;
  CoverRetry12 retries;
  ThumbWriter13 writer;
+ CURLM *sharedMulti=nullptr;
  Loader a,b,c;
- bool freshP=false,freshK=false;
+ bool freshP=false,freshK=false,freshR=false,freshM=false;
  List previous;u64 since=0;int lastReady=-1;
  void painted(){
-  if(visible!=previous){previous=visible;since=osGetTime();lastReady=-1;}
+  if(visible!=previous){previous=visible;since=osGetTime();lastReady=-1;return;}
   if(visible.empty())return;
   set<string> keys(visible.begin(),visible.end());int ready=0;
   for(auto &k:keys)if(!artFor(k).empty())++ready;
@@ -448,18 +594,45 @@ struct Covers12{
    lastReady=ready;
   }
  }
+ void ensureMulti(){
+  if(!sharedMulti){
+   sharedMulti=curl_multi_init();
+   if(sharedMulti){
+    curl_multi_setopt(sharedMulti,CURLMOPT_MAXCONNECTS,6L);
+    a.setSharedMulti(sharedMulti);
+    b.setSharedMulti(sharedMulti);
+    c.setSharedMulti(sharedMulti);
+   }
+  }
+ }
+ void pumpMulti(){
+  if(!sharedMulti)return;
+  int running=0;
+  curl_multi_perform(sharedMulti,&running);
+  int pending=0;CURLMsg *msg=nullptr;
+  while((msg=curl_multi_info_read(sharedMulti,&pending))){
+   if(msg->msg!=CURLMSG_DONE)continue;
+   if(a.h==msg->easy_handle){a.completed=true;a.completedRc=msg->data.result;}
+   else if(b.h==msg->easy_handle){b.completed=true;b.completedRc=msg->data.result;}
+   else if(c.h==msg->easy_handle){c.completed=true;c.completedRc=msg->data.result;}
+  }
+ }
  Covers12():a(retries),b(retries),c(retries){a.worker=b.worker=c.worker=&worker;}
  void clear(){a.clear();b.clear();c.clear();writer.pump(true);flushMetrics();}
- ~Covers12(){clear();}
- bool tick(Network&net,bool home,bool katana){
+ ~Covers12(){clear();if(sharedMulti){curl_multi_cleanup(sharedMulti);sharedMulti=nullptr;}}
+ bool tick(Network&net,bool home,bool katana,bool remanga=false,bool mangalib=false){
   writer.pump();
+  ensureMulti();
+  pumpMulti();
   auto active=[](const Loader&l){return l.h||l.queued||l.decoding?l.key:string();};
   bool changed=a.tick(net,home&&!freshP,false,active(b),active(c),b.decoding||c.decoding);
   if(a.attempted.count("@")&&!a.h)freshP=true;
   changed|=b.tick(net,false,katana&&!freshK,active(a),active(c),a.decoding||c.decoding);
   if(b.attempted.count("@K")&&!b.h)freshK=true;
-  if(!active(c).empty()||visible.size()>=3)
-   changed|=c.tick(net,false,false,active(a),active(b),a.decoding||b.decoding);
+  if(!active(c).empty()||visible.size()>=3||(remanga&&!freshR)||(mangalib&&!freshM))
+   changed|=c.tick(net,false,false,active(a),active(b),a.decoding||b.decoding,remanga&&!freshR,mangalib&&!freshM);
+  if(c.attempted.count("@R")&&!c.h)freshR=true;
+  if(c.attempted.count("@M")&&!c.h)freshM=true;
   return changed;
  }
 };
@@ -468,7 +641,7 @@ bool recoverLocalCover(const string &file){
  std::vector<CbzPageEntry> entries;std::vector<unsigned char> bytes;
  string full=paths::GetBookDir()+"/"+file;
  if(!IndexCbzArchiveEntries(full,&entries)||entries.empty()||!ReadCbzArchiveEntryBytes(full,entries.front(),&bytes,policy::kMaxResponseBytes))return false;
- if(bytes.size()<=policy::kMaxCoverBytes && (bytes.size()<8 || memcmp(bytes.data()+4,"ftyp",4)) && decodeCover(u,string(bytes.begin(),bytes.end())))return true;
+ if(bytes.size()<=policy::kMaxCoverBytes && (bytes.size()<8 || memcmp(bytes.data()+4,"ftyp",4)) && decodeCover(u,string(bytes.begin(),bytes.end()),true))return true;
  CbzDecodedPage page; CbzBitmap small;
  if(!DecodeCbzPageImage(bytes,0,policy::kThumbWidth,policy::kThumbHeight,&page)||
     !ScaleCbzBitmap(page.source_bitmap,policy::kThumbWidth,policy::kThumbHeight,true,&small))return false;
@@ -484,7 +657,8 @@ Progress12 readProgress(const string &file){
  Progress12 p;p.file=file;
  if(file.empty())return p;
  auto v=load("page"+idof(file));
- if(v.size()==3&&v[0]==file){
+ // 3 lines: legacy marker. 4 lines: marker + save stamp (R08E3).
+ if(v.size()>=3&&v[0]==file){
   long n=strtol(v[1].c_str(),nullptr,10),total=strtol(v[2].c_str(),nullptr,10);
   if(n>=0&&n<total&&total<=65535){p.page=n;p.count=total;}
  }
@@ -511,7 +685,7 @@ void cover(Canvas&c,string s,int x,int y,int w,int h,bool focus=false){
  string u=owner(s);visible.push_back(u);cacheRead(u);const auto&p=artFor(u);
  if(focus)box(c,x-3,y-3,w+6,h+6,red);
  box(c,x,y,w,h,0x202020);
- if(p.empty()){
+ if(p.size()<92u*130u*3u){
   c.rect(x,y,w,h,0x191920);
   for(int j=0;j<h;++j)c.rect(x+w-1-j*w/(h*2),y+j,1+j*w/(h*2),1,0x2a1420);
   c.mark(x+6,y+8,min(w/3,20));
@@ -520,31 +694,36 @@ void cover(Canvas&c,string s,int x,int y,int w,int h,bool focus=false){
    c.type(x+4,y+h-48+i*14,title.substr(i*7,7),white,ink::small,x+w-2);
   return;
  }
- for(int j=0;j<h&&j+y<240;j++)for(int i=0;i<w;i++){
-  int a=(j*130/h*92+i*92/w)*3;
-  if(x+i>=0&&x+i<c.w&&y+j>=0){u8*d=c.p+3*((x+i)*240+239-y-j);d[0]=p[a+2];d[1]=p[a+1];d[2]=p[a];}
- } 
+ if(w>0&&h>0&&c.ready()){
+  int srcRow[240];
+  const int jEnd=min(240,min(h,240-y));
+  const int jStart=max(0,-y);
+  for(int j=jStart;j<jEnd;j++)srcRow[j]=(j*130/h)*92*3;
+  for(int i=0;i<w;i++){
+   const int px=x+i;
+   if(px<0||px>=c.w)continue;
+   const int sx=(i*92/w)*3;
+   u8*d=c.column(px,y+jEnd-1,jEnd-jStart);if(!d)continue;
+   for(int j=jEnd-1;j>=jStart;--j,d+=3){
+    const int a=srcRow[j]+sx;
+    d[0]=p[a+2];d[1]=p[a+1];d[2]=p[a];
+   }
+  }
+ }
  const auto &progress=label12(s).second;
  if(progress.count>0){c.rect(x,y+h-3,w,3,0x151515);c.rect(x,y+h-3,max(1,w*(progress.page+1)/progress.count),3,red);}
 }
 List tabs={"Inicio","Buscar","Historial","SD","Ajustes"};
-void bar(Canvas&b){
- b.rect(0,0,320,29,0x101015);
- b.label(3,10,"L",muted);b.label(309,10,"R",muted);
- for(int i=0;i<5;i++){
-  int cx=41+i*59;
-  if(i==tab){box(b,cx-27,3,54,22,0x36131f,6);b.rect(cx-12,26,24,2,red);}
-  b.label(cx-Canvas::width(tr(tabs[i]))/2,10,tr(tabs[i]),i==tab?white:muted);
- }
-}
 void lines(Canvas&c,int x,int y,string text,const ink::Font &font,int width,int count,int step,int color){
  for(int i=0;i<count && !text.empty();i++){
   size_t end=0,space=0;int used=0;
   while(end<text.size()){
-   used+=Canvas::width(text.substr(end,1),font);
-   if(used>width)break;
-   if(text[end]==' ')space=end;
-   end++;
+   size_t next=end;unsigned cp=Canvas::nextCodepoint(text,next);
+   const int adv=font.advance[Canvas::glyphIndex(cp)];
+   if(used+adv>width)break;
+   used+=adv;
+   if(cp==' ')space=end;
+   end=next;
   }
   if(end<text.size() && space>0)end=space;
   if(!end)break;
@@ -552,78 +731,360 @@ void lines(Canvas&c,int x,int y,string text,const ink::Font &font,int width,int 
   text=trimCopy(text.substr(end));y+=step;
  }
 }
-void info(string s,string note,string help){
- note=tr(note);help=tr(help);
- Canvas t(GFX_TOP);t.rect(0,0,400,240,bg);
- string u=owner(s);
- for(int y=27;y<211;y++){
-  int x=294-y/3;
-  t.rect(x,y,126,1,0x130a11);t.rect(x+131,y,5,1,0x2a0e19);
-  if(y%5==0)for(int a=x+5;a<x+125;a+=5)t.pixel(a,y,0x501327);
+#include "manga_nocturne_menu.inc"
+// Host timings cannot prove real Old/New 3DS performance. Record only
+// the menu's native paint interval when debug logs are explicitly enabled;
+// no reader path changes, no per-frame SD flush, no mallinfo except summaries.
+struct NVUiMetrics {unsigned n=0,maxMs=0;uint64_t total=0;};
+static NVUiMetrics nvUiMetrics[6];
+static void nvRecordUiPaint(int context,uint32_t start){
+ if(!audit19::logging23()||context<0||context>=6)return;
+ auto &m=nvUiMetrics[context];unsigned ms=nvNow()-start;
+ m.n++;m.maxMs=max(m.maxMs,ms);m.total+=ms;
+ if(m.n>=16){
+  audit19::httpf("nocturne_ui context=%d frames=%u paint_total_ms=%llu paint_max_ms=%u heap_kib=%llu\n",
+   context,m.n,(unsigned long long)m.total,m.maxMs,(unsigned long long)dlHeapUsedKiB());
+  m=NVUiMetrics();
  }
- if(!s.empty()){
-  cacheRead(u);const auto&p=artFor(u);
-  if(!p.empty())for(int y=28;y<211;y+=2)for(int x=0;x<390;x+=2){
-    int a=3*((y*80/240+22)*92+x*92/400);
-    int color=(p[a]<<16)|(p[a+1]<<8)|p[a+2];
-    for(int i=0;i<2;i++)for(int j=0;j<2;j++)t.pixel(x+i,y+j,color,(390-x)/6);
-  }
-  t.rect(18,40,114,162,0x9b1633);
-  cover(t,u,13,35,114,162);
-  string source=starts(u,"https")?base(u)==K?"MangaKatana":"MangaPill":tr("En la consola");
-  t.rect(147,41,3,11,red);t.type(155,38,source,white,ink::small);
-  lines(t,146,59,titleOf(u),ink::large,240,3,23,white);
-  box(t,147,135,min(236,Canvas::width(note)+16),20,0x501429,5);
-  t.type(154,137,note,white,ink::small,379);
-  string desc=label12(s).first;
-  if(desc.empty())desc=synopsis[u];
-  if(desc.empty())desc=s==u?"":s;
-  lines(t,147,164,desc,ink::small,237,3,14,muted);
- }else{
-  t.mark(18,62,42);
-  t.type(17,109,"MANGA",white,ink::logo);
-  t.type(19+Canvas::width("MANGA",ink::logo),109,"3DS",red,ink::logo);
-  t.type(19,157,note,muted,ink::small);
- }
- t.rect(0,26,400,1,0x292831);strip.draw(t);
- t.rect(0,212,400,28,0x111116);
- t.type(12,219,help,white,ink::small,386);
 }
-void present(){gfxFlushBuffers();gfxSwapBuffers();}
+void present(){gfxFlushBuffers();gfxSwapBuffers();manga_reader::options().finishReturn();}
 void gridPredict18(const string &,const string &,bool);
 void gridCancel18();
 bool gridBusy19();
+// ---- R10-MULTIDOWNLOAD: persistent queue and sequential manager ----
+// The queue stores only provider/chapter URLs (metadata, no page data). One
+// global file keeps entries for several series; each series has its own rows.
+static bool replaceQueueForParent(const string &parent,const vector<multidownload::QueueItem> &remaining){
+ vector<multidownload::QueueItem> all=multidownload::DecodeQueue([&](){
+  string text;if(!readAllText(path("downqueue"),text))readAllText(path("downqueue.old"),text);return text;
+ }());
+ vector<multidownload::QueueItem> out;
+ for(const auto &it:all)if(it.parent!=parent)out.push_back(it);
+ for(const auto &it:remaining)out.push_back(it);
+ const string text=multidownload::EncodeQueue(out);
+ if(text.empty()){
+  remove(path("downqueue").c_str());remove(path("downqueue.old").c_str());remove(path("downqueue.new").c_str());
+  return true;
+ }
+ return atomicReplace(path("downqueue"),text);
+}
+static vector<multidownload::QueueItem> loadQueueForParent(const string &parent){
+ string text;if(!readAllText(path("downqueue"),text))readAllText(path("downqueue.old"),text);
+ auto all=multidownload::DecodeQueue(text);
+ vector<multidownload::QueueItem> out;
+ for(const auto &it:all)if(it.parent==parent)out.push_back(it);
+ return out;
+}
+static bool querySdFree(uint64_t &freeBytes,uint64_t &totalBytes){
+ freeBytes=0;totalBytes=0;
+#ifdef __3DS__
+ return sd_space_query::Query(&freeBytes,&totalBytes);
+#else
+ return false;
+#endif
+}
+static unsigned long long queueFreeKiB(uint64_t freeBytes){return (unsigned long long)(freeBytes/1024ull);}
+// R11-DOWNLOAD-FINAL: queue manager driving the bounded zero-seek pipeline.
+// Saves ref<id> per chapter immediately, batches libraryV2 once per queue,
+// avoids redundant cover recovery for the same series, dynamically adjusts
+// free-space estimates, and releases the reusable write buffer on exit.
+static void runMultiDownload(Network &net,const string &parent,vector<multidownload::QueueItem> input){
+ vector<multidownload::QueueItem> remaining;
+ for(const auto &it:input){
+  if(!multidownload::ValidQueueItem(it)||it.parent!=parent)continue;
+  bool dup=false;for(const auto &r:remaining)if(r.chapter==it.chapter){dup=true;break;}
+  if(!dup)remaining.push_back(it);
+  if((int)remaining.size()>=multidownload::kMaxQueueItems)break;
+ }
+ if(remaining.empty())return;
+ nvStart(V4Fx::Download);
+ const int total=(int)remaining.size();
+ const uint64_t queueStartMs=dlNowMs();
+ cancel=false;downloadTouchCancel=true;
+ uint64_t freeBytes=0,totalBytes=0;
+ const bool spaceKnown=querySdFree(freeBytes,totalBytes);
+ // At queue start require at least 1 chapter + 8 MiB safety reserve (do not
+ // falsely reject valid multi-chapter downloads when average size is smaller).
+ if(spaceKnown&&!download_pipeline::HasSpaceForSingleChapter(freeBytes,multidownload::kSpaceReserveBytes,multidownload::kEstimatedChapterBytes)){
+  err=tr("Sin espacio en la SD para la cola.");
+  audit19::httpf("download_queue event=space_fail free_kb=%llu need_kb=%llu\n",queueFreeKiB(freeBytes),(unsigned long long)(multidownload::QueueRequiredBytes(1)/1024ull));
+  audit19::flushAll();
+  downloadTouchCancel=false;cancel=false;
+  notice(err);
+  return;
+ }
+ replaceQueueForParent(parent,remaining);
+ const auto qcfg=download_pipeline::PipelineConfig::ForDevice(deviceNew3DS,providerLog(providerOf(parent)));
+ audit19::httpf("download_queue event=start env=%s mode=%s in_flight=%d total=%d free_kb=%llu space_known=%d\n",
+   deviceNew3DS?"new3ds":"old3ds",qcfg.useWriterThread?"pipe2":(qcfg.maxInFlight>1?"multi2":"seq"),
+   qcfg.maxInFlight,total,queueFreeKiB(freeBytes),spaceKnown?1:0);
+ int completed=0,failed=0,skipped=0,attemptsTotal=0;
+ // R11C: queue-wide progress counters (R11C P1). Failed chapters are tracked
+ // apart and never counted as downloaded; retries never duplicate progress.
+ multidownload::ProgressState progress;
+ progress.Reset(total);
+ bool cancelledAll=false,spaceStop=false;
+ bool coverDoneForSeries=!artFor(parent).empty();
+ uint64_t downloadedBytesTotal=0;
+ uint64_t downloadedChapterCount=0;
+ uint64_t totalLibMs=0,totalCoverMs=0;
+ size_t i=0;
+ while(i<remaining.size()&&aptMainLoop()&&!stop){
+  cancel=false;
+  const multidownload::QueueItem item=remaining[i];
+  const string file=filename(item.parent,item.chapter);
+  const int currentIndex=min(total,completed+failed+1);
+  if(downloadCompleteFile(file)){
+   ++skipped;++completed;
+   progress.CompleteChapter(true);
+   haveFiles05=false;
+   const uint64_t l0=dlNowMs();
+   remember(file,item.parent,item.chapter,true);
+   totalLibMs+=(dlNowMs()-l0);
+   if(!coverDoneForSeries){
+    const uint64_t c0=dlNowMs();
+    if(recoverLocalCover(file)||!artFor(item.parent).empty())coverDoneForSeries=true;
+    totalCoverMs+=(dlNowMs()-c0);
+   }
+   audit19::httpf("download_queue event=skip index=%d total=%d file_id=%08x\n",currentIndex,total,audit19::urlId(item.chapter));
+   remaining.erase(remaining.begin()+(long)i);
+   replaceQueueForParent(parent,remaining);
+   continue;
+  }
+  uint64_t fb=0,tb=0;
+  const uint64_t avgChBytes=downloadedChapterCount>0?(downloadedBytesTotal/downloadedChapterCount):0;
+  const uint64_t estBytes=download_pipeline::DynamicChapterEstimateBytes(avgChBytes,multidownload::kEstimatedChapterBytes);
+  if(querySdFree(fb,tb)&&!download_pipeline::HasSpaceForSingleChapter(fb,multidownload::kSpaceReserveBytes,estBytes)){
+   err=tr("Sin espacio en la SD para la cola.");
+   audit19::httpf("download_queue event=space_fail index=%d free_kb=%llu need_kb=%llu\n",
+     currentIndex,queueFreeKiB(fb),(unsigned long long)((multidownload::kSpaceReserveBytes+estBytes)/1024ull));
+   spaceStop=true;break;
+  }
+  DownloadProgressInfo info;
+  info.active=true;info.parent=item.parent;info.chapterIndex=currentIndex;info.chapterTotal=total;
+  info.progress=progress;info.progress.BeginChapter();
+  bool done=false,chapterCancelled=false,permanent=false;
+  int attempts=0;const u64 chapterStart=osGetTime();
+  while(!done&&!chapterCancelled&&!permanent&&attempts<multidownload::kMaxChapterAttempts&&!stop&&aptMainLoop()){
+   if(attempts>0){
+    info.status=tr("Reintentando")+" "+to_string(attempts+1)+"/"+to_string(multidownload::kMaxChapterAttempts);
+    downloadManagerFrame(info,file,0,0,0,0);
+    const u64 until=osGetTime()+multidownload::RetryDelayMs(attempts);
+    while(osGetTime()<until&&aptMainLoop()){
+     gspWaitForVBlank();hidScanInput();const u32 keys=hidKeysDown();
+     if(keys&KEY_B)cancel=true;
+     if(keys&KEY_TOUCH){touchPosition t;hidTouchRead(&t);if(t.py>=204)cancel=true;}
+     if(!aptMainLoop())stop=true;
+     if(cancel||stop)break;
+    }
+    if(cancel||stop){chapterCancelled=true;break;}
+   }
+   cancel=false;
+   info.status.clear();
+   DownloadResult res=downloadImpl(net,item.chapter,file,&info,item.parent);
+   ++attempts;++attemptsTotal;
+   if(res.ok){
+    done=true;++completed;
+    progress=info.progress;progress.CompleteChapter(false);
+    downloadedBytesTotal+=res.bytes;
+    ++downloadedChapterCount;
+    haveFiles05=false;
+    const uint64_t l0=dlNowMs();
+    remember(file,item.parent,item.chapter,true);
+    const uint64_t chLibMs=dlNowMs()-l0;
+    totalLibMs+=chLibMs;
+    uint64_t chCoverMs=0;
+    if(!coverDoneForSeries){
+     const uint64_t c0=dlNowMs();
+     if(recoverLocalCover(file)||!artFor(item.parent).empty())coverDoneForSeries=true;
+     chCoverMs=dlNowMs()-c0;
+     totalCoverMs+=chCoverMs;
+    }
+    audit19::httpf("download_queue event=done index=%d total=%d pages=%d written=%d bytes=%llu attempts=%d ms=%llu lib_ms=%llu cover_ms=%llu file_id=%08x\n",
+      currentIndex,total,res.pages,res.writtenPages,(unsigned long long)res.bytes,attempts,
+      (unsigned long long)(osGetTime()-chapterStart),
+      (unsigned long long)chLibMs,(unsigned long long)chCoverMs,
+      audit19::urlId(item.chapter));
+    remaining.erase(remaining.begin()+(long)i);
+    replaceQueueForParent(parent,remaining);
+    break;
+   }
+   if(res.cancelled||cancel||stop){chapterCancelled=true;break;}
+   if(res.transient&&multidownload::CanRetryChapter(attempts,false)){
+    audit19::httpf("download_queue event=retry index=%d attempt=%d\n",currentIndex,attempts+1);
+    continue;
+   }
+   permanent=true;
+  }
+  cancel=false;
+  if(done)continue;
+  if(chapterCancelled||stop){
+   progress=info.progress;progress.CancelChapter();
+   cancelledAll=true;
+   audit19::httpf("download_queue event=cancel index=%d remaining=%d completed=%d\n",currentIndex,(int)remaining.size(),completed);
+   break;
+  }
+  if(permanent||attempts>=multidownload::kMaxChapterAttempts){
+   ++failed;
+   progress=info.progress;progress.FailChapter();
+   audit19::httpf("download_queue event=failed index=%d total=%d attempts=%d reason=%s\n",currentIndex,total,attempts,tokenSafe(err).c_str());
+   ++i;
+   replaceQueueForParent(parent,remaining);
+  }
+ }
+ // Flush batched unified library update ONCE at queue end and release writer buffer.
+ const uint64_t lf0=dlNowMs();
+ flushLibraryDownloads11();
+ totalLibMs+=(dlNowMs()-lf0);
+ releaseDownloadWriterBuffer();
+ replaceQueueForParent(parent,remaining);
+ haveFiles05=false;
+ const int left=(int)remaining.size();
+ const uint64_t queueElapsedMs=dlNowMs()-queueStartMs;
+ audit19::httpf("download_queue event=end completed=%d failed=%d skipped=%d pending=%d attempts=%d cancelled=%d space=%d bytes=%llu ms=%llu lib_ms=%llu cover_ms=%llu avg_kibs=%.1f\n",
+   completed,failed,skipped,left,attemptsTotal,cancelledAll?1:0,spaceStop?1:0,
+   (unsigned long long)downloadedBytesTotal,(unsigned long long)queueElapsedMs,
+   (unsigned long long)totalLibMs,(unsigned long long)totalCoverMs,
+   download_metrics::EffectiveKiBs(downloadedBytesTotal,queueElapsedMs));
+ audit19::flushAll();
+ downloadTouchCancel=false;
+ if(!stop){
+  cancel=false;
+  if(spaceStop)notice(err);
+  else if(cancelledAll)notice(tr("Cola pausada: se puede continuar."));
+  else if(failed>0)notice(tr("Cola terminada con errores."));
+  else if(completed>0){nvStart(V4Fx::Complete);notice(tr("Cola completada."));}
+ }
+}
+#include "manga_nocturne_chapters.inc"
 int chapterView(string parent,const List&chapters,int&pos,Network &net){
  Covers12 covers;
- const List downloaded=local();
+ List downloaded=local();
  int count=chapters.size(),lastPos=-1;List saved=load("saved");
+ if(count<=0)return -1;
  bool fav=find(saved.begin(),saved.end(),parent)!=saved.end();
+ const string altSource=reliableAlternateFor(parent);
+ const string sourceLine=altSource.empty()?"["+providerLang(parent)+"] "+providerLabel(parent)
+   :tr("Disponible en ")+providerLabel(parent)+tr(" y ")+providerLabel(altSource);
+ multidownload::Selection sel;
+ bool selecting=false,redraw=true;nvStart(V4Fx::Detail);
+ int motionPos=pos;bool motionSelect=false;
+ auto isDownloaded=[&](int index){return binary_search(downloaded.begin(),downloaded.end(),filename(parent,chapters[index]));};
+ auto selectAllPending=[&](){
+  vector<uint8_t> done((size_t)count,0);
+  for(int i=0;i<count;i++)done[(size_t)i]=isDownloaded(i)?1:0;
+  sel.SelectAllPending(done);
+  redraw=true;
+ };
+ auto runSelectedQueue=[&](){
+  vector<multidownload::QueueItem> queue;
+  for(int i=0;i<count&&(int)queue.size()<multidownload::kMaxQueueItems;i++)if(sel.Selected(i)){
+   multidownload::QueueItem item;item.parent=parent;item.chapter=chapters[i];queue.push_back(item);
+  }
+  selecting=false;sel.Clear();
+  if(!queue.empty())runMultiDownload(net,parent,queue);
+  downloaded=local();lastPos=-1;redraw=true;
+ };
+ // Offer to continue an interrupted queue for this series (no auto-start).
+ {
+  const auto pendingQueued=loadQueueForParent(parent);
+  if(!pendingQueued.empty()){
+   int choice=0;
+   const int c=pick(tr("Continuar descarga interrumpida"),{tr("Reanudar"),tr("Descartar"),tr("Cancelar")},choice,"A Seleccionar / B Volver",titleOf(parent));
+   if(c==0)runMultiDownload(net,parent,pendingQueued);
+   else if(c==1){vector<multidownload::QueueItem> none;replaceQueueForParent(parent,none);}
+   downloaded=local();lastPos=-1;redraw=true;
+  }
+ }
  while(aptMainLoop()){
   int start=pos/30*30;
-  if(strip.update())lastPos=-1;
-  if(pos!=lastPos){
-   visible.clear();info(parent,"Cap. "+num(chapters[pos]),"L/R 30   X Guardar serie   START Salir");
-   Canvas b(GFX_BOTTOM);b.rect(0,0,320,240,0);b.rect(0,0,320,30,panel);b.label(9,11,"<",red);
-   b.label(32,11,titleOf(parent).substr(0,24));b.label(240,11,tr(fav?"Guardada":"+ Guardar"),red);
-   b.label(10,40,tr("Capitulos")+"   "+to_string(start+1)+" - "+to_string(min(start+30,count))+" / "+to_string(count),muted);
-   for(int i=start;i<min(start+30,count);i++){
-    int x=9+i%6*51,y=56+(i-start)/6*30;box(b,x,y,46,26,i==pos?red:panel);
-    string n=num(chapters[i]).substr(0,5);b.label(x+22-Canvas::width(n)/2,y+9,n);
-    if(binary_search(downloaded.begin(),downloaded.end(),filename(parent,chapters[i])))b.rect(x+39,y+3,4,4,0x55db99);
+  if(pos!=motionPos){motionPos=pos;nvStart(selecting?V4Fx::Mark:V4Fx::Chapter);}
+  if(selecting!=motionSelect){motionSelect=selecting;nvStart(selecting?V4Fx::Mark:V4Fx::Back);}
+  if(strip.update()||nvFrame()||nvBackgroundFrame())redraw=true;
+  if(redraw||pos!=lastPos){
+   const uint32_t nvPaintStart=nvNow();nvBeginVisible();
+   if(selecting){
+    info(parent,tr("Marcados: ")+to_string(sel.Count())+" / "+to_string(count),
+      tr("A:Marcar X:Rango SELECT:Todo START:Nada Y:Iniciar B:Cancelar"));
+   }else{
+    info(parent,"Cap. "+num(chapters[pos]),sourceLine+(altSource.empty()?"   X Guardar":"   SELECT Cambiar fuente"),"A Leer");
    }
-   box(b,9,210,302,26,red);b.label(103,219,tr("A  Leer     Y  Descargar"));present(); lastPos=pos;
+   Canvas b(GFX_BOTTOM);
+   nvChapterPanel(b,nvTitle(parent),providerLabel(parent),altSource.empty()?"":providerLabel(altSource),chapters,pos,selecting,fav,sel,isDownloaded);
+   nvFinishVisible();nvRecordUiPaint(5,nvPaintStart);present();lastPos=pos;redraw=false;
   }
   gspWaitForVBlank();hidScanInput();u32 k=hidKeysDown(),r=k|hidKeysDownRepeat();
-  if(k&KEY_START){gridCancel18();stop=true;return -1;}if(k&KEY_B){gridCancel18();return -1;}if(k&KEY_X){gridCancel18();return -2;}if(k&KEY_Y){gridCancel18();return -3;}if(k&KEY_A){audit19::begin("grid");return pos;}
+  if(selecting){
+   if(k&KEY_B){selecting=false;sel.Clear();gridCancel18();redraw=true;continue;}
+   if(k&KEY_START){sel.Clear();redraw=true;continue;}
+   if(k&KEY_SELECT){selectAllPending();continue;}
+   if(k&KEY_X){
+    if(sel.HasAnchor()){sel.SelectRange(sel.Anchor(),pos);sel.ClearAnchor();}
+    else sel.SetAnchor(pos);
+    redraw=true;continue;
+   }
+   if(k&KEY_A){sel.Toggle(pos);nvStart(V4Fx::Mark);redraw=true;continue;}
+   if(k&KEY_Y){
+    if(sel.Count()<=0){notice(tr("Ningun capitulo seleccionado."));redraw=true;continue;}
+    gridCancel18();runSelectedQueue();continue;
+   }
+   if(k&KEY_TOUCH){
+    touchPosition t;hidTouchRead(&t);int x=t.px,y=t.py;
+    if(y<30){if(x<40){selecting=false;sel.Clear();gridCancel18();redraw=true;}continue;}
+    if(y>=33&&y<64)continue; // source box is disabled while selecting
+    if(y>=212){
+     if(x<83){if(sel.HasAnchor()){sel.SelectRange(sel.Anchor(),pos);sel.ClearAnchor();}else sel.SetAnchor(pos);redraw=true;}
+     else if(x<159){selectAllPending();}
+     else if(x<235){sel.Clear();redraw=true;}
+     else if(sel.Count()>0){gridCancel18();runSelectedQueue();}
+     else{notice(tr("Ningun capitulo seleccionado."));redraw=true;}
+     continue;
+    }
+    if(y>=78&&y<208&&x>=9&&x<315){
+     int n=start+(y-78)/26*6+(x-9)/51;
+     if(n<count){
+      if(sel.HasAnchor()){sel.SelectRange(sel.Anchor(),n);sel.ClearAnchor();pos=n;}
+      else{pos=n;sel.Toggle(n);}
+      redraw=true;
+     }
+    }
+    continue;
+   }
+   const int oldPos=pos;
+   pos=max(0,min(count-1,pos+!!(r&KEY_RIGHT)-!!(r&KEY_LEFT)+6*(!!(r&KEY_DOWN)-!!(r&KEY_UP))+30*(!!(r&KEY_R)-!!(r&KEY_L))));
+   if(pos!=oldPos)redraw=true;
+   continue;
+  }
+  if(k&KEY_START){gridCancel18();stop=true;return -1;}if(k&KEY_B){gridCancel18();return -1;}
+  if((k&KEY_SELECT)&&!altSource.empty()){gridCancel18();return -5;}
+  if(k&KEY_X){gridCancel18();return -2;}
+  if(k&KEY_Y){
+   gridCancel18();const u32 holdStart=osGetTime();bool longPress=false;
+   while(aptMainLoop()){
+    gspWaitForVBlank();hidScanInput();
+    if(!(hidKeysHeld()&KEY_Y))break;
+    if(osGetTime()-holdStart>=400){longPress=true;break;}
+   }
+   if(!aptMainLoop()){stop=true;return -1;}
+   if(longPress){selecting=true;sel.Reset(count);sel.Toggle(pos);redraw=true;continue;}
+   return -3;
+  }
+  if(k&KEY_A){audit19::begin("grid");return pos;}
   if(k&KEY_TOUCH){touchPosition t;hidTouchRead(&t);int x=t.px,y=t.py;
    if(y<30&&x<40){gridCancel18();return -1;}
    if(y<30&&x>=230){gridCancel18();return -2;}
-   if(y>=210){audit19::begin("grid");return pos;}
-   if(y>=56&&y<206&&x>=9&&x<315){int n=start+(y-56)/30*6+(x-9)/51;if(n==pos){audit19::begin("grid");return pos;}if(n<count)pos=n;}
+   if(y>=33&&y<64&&!altSource.empty()){gridCancel18();return -5;}
+   if(y>=212){
+    if(x>=218){gridCancel18();selecting=true;sel.Reset(count);sel.Toggle(pos);redraw=true;continue;}
+    if(x>=116&&x<216){gridCancel18();return -3;}
+    if(x<114){audit19::begin("grid");return pos;}
+    continue;
+   }
+   if(y>=78&&y<208&&x>=9&&x<315){int n=start+(y-78)/26*6+(x-9)/51;if(n==pos){audit19::begin("grid");return pos;}if(n<count)pos=n;redraw=true;}
   }
   pos=max(0,min(count-1,pos+!!(r&KEY_RIGHT)-!!(r&KEY_LEFT)+6*(!!(r&KEY_DOWN)-!!(r&KEY_UP))+30*(!!(r&KEY_R)-!!(r&KEY_L))));
   gridPredict18(parent,chapters[pos],binary_search(downloaded.begin(),downloaded.end(),filename(parent,chapters[pos])));
-  if(!gridBusy19()&&covers.tick(net,false,false))lastPos=-1;
+  if(!gridBusy19()&&covers.tick(net,false,false)){redraw=true;}
  }
  stop=true;return -1;
 }

@@ -21,4 +21,5 @@ enum class AppMode : u8
   LibrarySearch = 14,
   LibraryPreload = 15,
   Stats = 16,
+  PrefsControls = 17,
 };

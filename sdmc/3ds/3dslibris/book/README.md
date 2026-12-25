@@ -3,7 +3,7 @@
 Place your ebooks in this directory.
 
 ```text
-sdmc:/3ds/3dslibris/book/
+sdmc:/3ds/manga3ds/book/
 ```
 
 Bundled with template/releases:

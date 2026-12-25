@@ -44,7 +44,7 @@ bool ReadCbzArchiveEntryBytes(const std::string &, const CbzPageEntry &,
   return false;
 }
 bool DecodeCbzPageImage(const std::vector<unsigned char> &, int, int, int,
-                        CbzDecodedPage *) { return false; }
+                        CbzDecodedPage *, bool) { return false; }
 bool ScaleCbzBitmap(const CbzBitmap &, int, int, bool, CbzBitmap *) {
   return false;
 }

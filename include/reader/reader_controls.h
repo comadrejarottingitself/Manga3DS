@@ -37,6 +37,7 @@ struct ReaderControls
   // Global reader actions
   uint32_t back_to_library;
   uint32_t open_settings;
+  uint32_t reading_mode;
   // Reflowable: tap toggles a bookmark, hold enters inline link focus
   uint32_t focus_hold;
   // Inline link focus: open/follow the focused link, leave focus, follow

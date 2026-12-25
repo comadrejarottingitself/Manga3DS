@@ -34,6 +34,9 @@
 #include <3ds.h>
 
 #include "book/book.h"
+#include "manga_reader_options.h"
+#include "shared/reading_mode_utils.h"
+#include "manga_audit19.h"
 #include "book/book_renderer.h"
 #include "menus/bookmark_menu.h"
 #include "ui/button.h"
@@ -145,9 +148,14 @@ App::App()
   key.r = KEY_R;
   key.zl = KEY_ZL;
   key.zr = KEY_ZR;
-  key.downrepeat = key.down | key.ddown;
 
-  // TODO: add new3ds-specific keys (c-stick) to prefs and remappable key config.
+  // C-Stick (New 3DS only). Reported by hidKeysDown/Held as KEY_CSTICK_*.
+  key.cstick_up = KEY_CSTICK_UP;
+  key.cstick_down = KEY_CSTICK_DOWN;
+  key.cstick_left = KEY_CSTICK_LEFT;
+  key.cstick_right = KEY_CSTICK_RIGHT;
+
+  key.downrepeat = key.down | key.ddown;
 
   // Initialize browser navigation state.
   nav_.browser.selected_book = nullptr;
@@ -429,6 +437,57 @@ void App::SetOrientation(u8 new_orientation)
   ApplyRenderOrientation(reading_view ? reader_layout.orientation : portrait_orientation);
 }
 
+bool App::BookViewSupported() const
+{
+  // R09B-BOOKVIEW: the setting is always selectable, even with no book open
+  // (library, general settings). Only the reading view can be incompatible.
+  if (!IsBookSettingsContext())
+    return true;
+  Book *book = GetCurrentBook();
+  // Online manga books are virtual CBZ archives, so IsCbz() covers the six
+  // providers too. PDF and reflow formats fall back to the normal layout.
+  return book && book->IsCbz();
+}
+
+// R09C-BOOKVIEW: single app-level mode application shared by the Manga3DS
+// Settings selector and the in-reader cycle button. Normal and Book View share
+// the portrait geometry; only the CBZ viewer reads
+// manga_reader::options().book_view. An incompatible book keeps using the
+// normal layout while the preference stays saved.
+void App::ApplyReadingMode(reading_mode_utils::Mode mode)
+{
+  auto &opt = manga_reader::options();
+  const u8 orientation =
+      reading_mode_utils::UsesLandscape(mode)
+          ? orientation_utils::ORIENT_LANDSCAPE
+          : portrait_orientation;
+  opt.book_view = reading_mode_utils::UsesBookView(mode);
+  opt.dual_screen = reading_mode_utils::UsesDualScreen(mode);
+  opt.orientation = orientation;
+  SetOrientation(orientation);
+  if (prefs) {
+    prefs->fixed_layout_book_view = opt.book_view;
+    prefs->fixed_layout_dual_screen = opt.dual_screen;
+    prefs->RequestWrite();
+  }
+  audit19::readerLog("r09_mode", -1,
+                     "mode=%d book_view=%d dual_screen=%d landscape=%d supported=%d",
+                     (int)mode, opt.book_view ? 1 : 0,
+                     opt.dual_screen ? 1 : 0, landscape ? 1 : 0,
+                     BookViewSupported() ? 1 : 0);
+  audit19::memory("r09_mode", -1);
+}
+
+// R09-FINAL: the reading-mode control always cycles all four states, with or
+// without an open book: Normal -> Landscape -> Book View -> Dual Screen.
+void App::CycleReadingMode()
+{
+  auto &opt = manga_reader::options();
+  const reading_mode_utils::Mode current =
+      reading_mode_utils::Current(landscape, opt.book_view, opt.dual_screen);
+  ApplyReadingMode(reading_mode_utils::Next(current));
+}
+
 void App::SetHandedness(u8 portrait_orientation_value)
 {
   portrait_orientation =
@@ -444,7 +503,7 @@ void App::SetHandedness(u8 portrait_orientation_value)
 void App::ApplyRenderOrientation(u8 new_orientation)
 {
   const bool turned_right =
-      orientation_utils::IsTurnedRight(portrait_orientation);
+      orientation_utils::IsTurnedRight(new_orientation);
   render_orientation = new_orientation;
   if (ts)
   {
@@ -467,6 +526,10 @@ void App::ApplyRenderOrientation(u8 new_orientation)
   key.r = turned_right ? KEY_L : KEY_R;
   key.zl = turned_right ? KEY_ZR : KEY_ZL;
   key.zr = turned_right ? KEY_ZL : KEY_ZR;
+  key.cstick_up = KEY_CSTICK_UP;
+  key.cstick_down = KEY_CSTICK_DOWN;
+  key.cstick_left = KEY_CSTICK_LEFT;
+  key.cstick_right = KEY_CSTICK_RIGHT;
   key.downrepeat = key.down | key.ddown;
 
 #if ORIENTATION_DIAG

@@ -5,6 +5,9 @@ redistributing source or binary builds.
 
 ## Project licensing summary
 
+- Original dslibris copyright (C) 2007-2025 Ray Haleblian; Nintendo 3DS port 2026 by Rigle (Rodrigo Iglesias). See [AUTHORS.md](AUTHORS.md).
+- Manga3DS-specific changes and branding: comadreja. This label does not replace the original authorship or licensing notices.
+
 - Inherited `3dslibris` code remains under `GNU GPL v2 or later`.
 - This repository's distributed builds link against MuPDF.
 - MuPDF open-source editions are distributed under `GNU AGPL v3 or later`.

@@ -86,15 +86,16 @@ endif
 GFXBUILD	:=	$(BUILD)
 
 DEFAULT_APP_TITLE	:=	Manga3DS
-DEFAULT_APP_DESCRIPTION	:= Manga3DS 0.1
-DEFAULT_APP_AUTHOR	:=	comadreja + Rigle
+DEFAULT_APP_DESCRIPTION	:=	Manga3DS 0.2.0
+DEFAULT_APP_AUTHOR	:=	comadreja
 APP_TITLE_OVERRIDE	?=
 APP_DESCRIPTION_OVERRIDE ?=
 APP_AUTHOR_OVERRIDE	?=
 APP_TITLE	:=	$(if $(APP_TITLE_OVERRIDE),$(APP_TITLE_OVERRIDE),$(DEFAULT_APP_TITLE))
 APP_DESCRIPTION	:=	$(if $(APP_DESCRIPTION_OVERRIDE),$(APP_DESCRIPTION_OVERRIDE),$(DEFAULT_APP_DESCRIPTION))
 APP_AUTHOR	:=	$(if $(APP_AUTHOR_OVERRIDE),$(APP_AUTHOR_OVERRIDE),$(DEFAULT_APP_AUTHOR))
-ICON		:=	assets/release/manga.png
+ICON		:=	assets/release/manga-reading-icon.png
+SMALL_ICON	:=	assets/release/manga-reading-icon-24.png
 
 DEBUG_LOGGING	?=	0
 DEBUG_OPTIMIZATION ?= -Og
@@ -156,7 +157,9 @@ VERSION_STR	:=	$(strip $(shell grep '^#define VERSION ' "$(TOPDIR)/include/app/v
 VERSION_MAJOR	:=	$(word 1,$(subst ., ,$(VERSION_STR)))
 VERSION_MINOR	:=	$(word 2,$(subst ., ,$(VERSION_STR)))
 VERSION_MICRO	:=	$(word 3,$(subst ., ,$(VERSION_STR)))
-
+# Distribution revision independent of the public app version. Force a new
+# TMD title revision so HOME can refresh cached metadata after upgrading.
+CIA_VERSION_MICRO := 3
 CIA_MAKEROM_EXTRA	:=
 ifdef ROMFS
 CIA_MAKEROM_EXTRA	+=	-DAPP_ROMFS="$(TOPDIR)/$(ROMFS)"
@@ -378,6 +381,17 @@ stage-romfs:
 	@cp docs/PDF_SOURCE_RELEASE.md "$(ROMFS_RUNTIME_APPDIR)/licenses/PDF_SOURCE_RELEASE.md"
 	@cp LICENSES/GPL-2.0-or-later.txt "$(ROMFS_RUNTIME_APPDIR)/licenses/GPL-2.0-or-later.txt"
 	@cp LICENSES/AGPL-3.0-or-later.txt "$(ROMFS_RUNTIME_APPDIR)/licenses/AGPL-3.0-or-later.txt"
+	@cp AUTHORS.md "$(ROMFS_RUNTIME_APPDIR)/licenses/AUTHORS.md"
+	@cp "$(SDMC_TEMPLATE)/3ds/$(BASE_TARGET)/font/OFL-1.1.txt" "$(ROMFS_RUNTIME_APPDIR)/licenses/OFL-1.1.txt"
+	@cp "$(SDMC_TEMPLATE)/3ds/$(BASE_TARGET)/font/Apache-2.0.txt" "$(ROMFS_RUNTIME_APPDIR)/licenses/Apache-2.0.txt"
+	@cp LICENSES/*.txt "$(ROMFS_RUNTIME_APPDIR)/licenses/"
+	@cp third_party/mupdf/COPYING "$(ROMFS_RUNTIME_APPDIR)/licenses/MuPDF-COPYING.txt"
+	@cp third_party/djvulibre/COPYING "$(ROMFS_RUNTIME_APPDIR)/licenses/DjVuLibre-COPYING.txt"
+	@cp third_party/djvulibre/COPYRIGHT "$(ROMFS_RUNTIME_APPDIR)/licenses/DjVuLibre-COPYRIGHT.txt"
+	@cp third_party/covers/webp/COPYING "$(ROMFS_RUNTIME_APPDIR)/licenses/WebP-COPYING.txt"
+	@cp third_party/covers/avif/LICENSE "$(ROMFS_RUNTIME_APPDIR)/licenses/AVIF-LICENSE.txt"
+	@cp third_party/covers/libyuv/LICENSE "$(ROMFS_RUNTIME_APPDIR)/licenses/libyuv-LICENSE.txt"
+	@cp third_party/covers/aom/LICENSE "$(ROMFS_RUNTIME_APPDIR)/licenses/AOM-LICENSE.txt"
 
 mupdf-minimal: $(MUPDF_STAMP)
 
@@ -432,7 +446,7 @@ debug-3dsx:
 	@$(MAKE) --no-print-directory \
 		TARGET=$(DEBUG_TARGET) \
 		BUILD=$(DEBUG_BUILD) \
-		APP_TITLE_OVERRIDE="3dslibris [DBG]" \
+		APP_TITLE_OVERRIDE="Manga3DS [DBG]" \
 		APP_DESCRIPTION_OVERRIDE="Manga and eBook reader for Nintendo 3DS (debug)" \
 		DEBUG_LOGGING=1 \
 		all
@@ -447,7 +461,7 @@ endif
 		TARGET=$(DEBUG_TARGET) \
 		BUILD=$(DEBUG_BUILD) \
 		CIA_RSF=$(CIA_DEBUG_RSF) \
-		APP_TITLE_OVERRIDE="3dslibris [DBG]" \
+		APP_TITLE_OVERRIDE="Manga3DS [DBG]" \
 		APP_DESCRIPTION_OVERRIDE="Manga and eBook reader for Nintendo 3DS (debug)" \
 		DEBUG_LOGGING=1 \
 		all
@@ -455,7 +469,7 @@ endif
 		TARGET=$(DEBUG_TARGET) \
 		BUILD=$(DEBUG_BUILD) \
 		CIA_RSF=$(CIA_DEBUG_RSF) \
-		APP_TITLE_OVERRIDE="3dslibris [DBG]" \
+		APP_TITLE_OVERRIDE="Manga3DS [DBG]" \
 		APP_DESCRIPTION_OVERRIDE="Manga and eBook reader for Nintendo 3DS (debug)" \
 		DEBUG_LOGGING=1 \
 		cia
@@ -470,18 +484,18 @@ endif
 		TARGET=$(DEBUG_TARGET) \
 		BUILD=$(DEBUG_BUILD) \
 		CIA_RSF=$(CIA_SAFE_DEBUG_RSF) \
-		APP_TITLE_OVERRIDE="3dslibris SAFE" \
+		APP_TITLE_OVERRIDE="Manga3DS SAFE" \
 		APP_DESCRIPTION_OVERRIDE="Diagnostic CIA" \
-		APP_AUTHOR_OVERRIDE="Rigle" \
+		APP_AUTHOR_OVERRIDE="comadreja" \
 		DEBUG_LOGGING=1 \
 		all
 	@$(MAKE) --no-print-directory \
 		TARGET=$(DEBUG_TARGET) \
 		BUILD=$(DEBUG_BUILD) \
 		CIA_RSF=$(CIA_SAFE_DEBUG_RSF) \
-		APP_TITLE_OVERRIDE="3dslibris SAFE" \
+		APP_TITLE_OVERRIDE="Manga3DS SAFE" \
 		APP_DESCRIPTION_OVERRIDE="Diagnostic CIA" \
-		APP_AUTHOR_OVERRIDE="Rigle" \
+		APP_AUTHOR_OVERRIDE="comadreja" \
 		DEBUG_LOGGING=1 \
 		diagnostic-safe-cia
 
@@ -545,6 +559,10 @@ else
 #---------------------------------------------------------------------------------
 $(OUTPUT).3dsx	:	$(OUTPUT).elf $(_3DSXDEPS)
 
+# Native independent 48/24px artwork: no auto-blurred small thumbnail.
+$(OUTPUT).smdh: $(TOPDIR)/$(ICON) $(TOPDIR)/$(SMALL_ICON) $(MAKEFILE_LIST)
+	@smdhtool --create "$(APP_TITLE)" "$(APP_DESCRIPTION)" "$(APP_AUTHOR)" "$(TOPDIR)/$(ICON)" "$@" "$(TOPDIR)/$(SMALL_ICON)"
+
 $(OUTPUT).elf	:	$(TOPDIR)/$(MUPDF_LIB_A) $(TOPDIR)/$(MUPDF_LIB_THIRD_A) $(TOPDIR)/$(DJVU_LIB_A)
 
 $(OFILES_SOURCES) : $(HFILES)
@@ -558,7 +576,7 @@ cia: $(OUTPUT).cia
 
 diagnostic-safe-cia: $(OUTPUT)-safe.cia
 
-$(OUTPUT).cia	:	$(OUTPUT).elf $(OUTPUT).smdh $(TOPDIR)/$(CIA_RSF) $(TOPDIR)/$(CIA_BANNER_IMG) $(TOPDIR)/$(CIA_BANNER_WAV) $(TOPDIR)/$(CIA_LOGO) $(TOPDIR)/$(ICON)
+$(OUTPUT).cia	:	$(OUTPUT).elf $(OUTPUT).smdh $(TOPDIR)/$(CIA_RSF) $(TOPDIR)/$(CIA_BANNER_IMG) $(TOPDIR)/$(CIA_BANNER_WAV) $(TOPDIR)/$(CIA_LOGO) $(TOPDIR)/$(ICON) $(TOPDIR)/$(SMALL_ICON) $(TOPDIR)/tools/patch_smdh_small_icon.py
 	@echo building CIA ...
 	@mkdir -p "$(TOPDIR)/$(CIA_TMPDIR)"
 	@[ -f "$(TOPDIR)/$(CIA_BANNER_IMG)" ] || (echo "Missing $(CIA_BANNER_IMG)"; exit 1)
@@ -572,14 +590,15 @@ $(OUTPUT).cia	:	$(OUTPUT).elf $(OUTPUT).smdh $(TOPDIR)/$(CIA_RSF) $(TOPDIR)/$(CI
 	@$(BANNERTOOL) makesmdh -i "$(TOPDIR)/$(ICON)" \
 		-s "$(APP_TITLE)" -l "$(APP_DESCRIPTION)" -p "$(APP_AUTHOR)" \
 		-o "$(TOPDIR)/$(CIA_ICON_BIN)" $(ICON_FLAGS)
+	@python3 "$(TOPDIR)/tools/patch_smdh_small_icon.py" "$(TOPDIR)/$(CIA_ICON_BIN)" "$(TOPDIR)/$(ICON)" "$(TOPDIR)/$(SMALL_ICON)"
 	@$(MAKEROM) -f cia -target t -exefslogo -o "$(OUTPUT).cia" -elf "$(OUTPUT).elf" \
 		-rsf "$(TOPDIR)/$(CIA_RSF)" -banner "$(TOPDIR)/$(CIA_BANNER_BIN)" \
 		-icon "$(TOPDIR)/$(CIA_ICON_BIN)" -logo "$(TOPDIR)/$(CIA_LOGO)" \
 		$(CIA_MAKEROM_EXTRA) -major $(VERSION_MAJOR) -minor $(VERSION_MINOR) \
-		-micro $(VERSION_MICRO) -DAPP_VERSION_MAJOR="$(VERSION_MAJOR)"
+		-micro $(CIA_VERSION_MICRO) -DAPP_VERSION_MAJOR="$(VERSION_MAJOR)"
 	@echo built ... $(OUTPUT).cia
 
-$(OUTPUT)-safe.cia	:	$(OUTPUT).elf $(TOPDIR)/$(CIA_RSF) $(TOPDIR)/$(ICON)
+$(OUTPUT)-safe.cia	:	$(OUTPUT).elf $(TOPDIR)/$(CIA_RSF) $(TOPDIR)/$(ICON) $(TOPDIR)/$(SMALL_ICON) $(TOPDIR)/tools/patch_smdh_small_icon.py
 	@echo building safe diagnostic CIA ...
 	@mkdir -p "$(TOPDIR)/$(CIA_TMPDIR)"
 	@[ -f "$(TOPDIR)/$(ICON)" ] || (echo "Missing $(ICON)"; exit 1)
@@ -589,10 +608,11 @@ $(OUTPUT)-safe.cia	:	$(OUTPUT).elf $(TOPDIR)/$(CIA_RSF) $(TOPDIR)/$(ICON)
 	@$(BANNERTOOL) makesmdh -i "$(TOPDIR)/$(ICON)" \
 		-s "$(APP_TITLE)" -l "$(APP_DESCRIPTION)" -p "$(APP_AUTHOR)" \
 		-o "$(TOPDIR)/$(CIA_ICON_BIN)"
+	@python3 "$(TOPDIR)/tools/patch_smdh_small_icon.py" "$(TOPDIR)/$(CIA_ICON_BIN)" "$(TOPDIR)/$(ICON)" "$(TOPDIR)/$(SMALL_ICON)"
 	@$(MAKEROM) -f cia -target t -o "$(OUTPUT)-safe.cia" -elf "$(OUTPUT).elf" \
 		-rsf "$(TOPDIR)/$(CIA_RSF)" -icon "$(TOPDIR)/$(CIA_ICON_BIN)" \
 		$(CIA_MAKEROM_EXTRA) -major $(VERSION_MAJOR) -minor $(VERSION_MINOR) \
-		-micro $(VERSION_MICRO) -DAPP_VERSION_MAJOR="$(VERSION_MAJOR)"
+		-micro $(CIA_VERSION_MICRO) -DAPP_VERSION_MAJOR="$(VERSION_MAJOR)"
 	@echo built ... $(OUTPUT)-safe.cia
 
 #---------------------------------------------------------------------------------

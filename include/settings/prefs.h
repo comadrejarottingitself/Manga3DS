@@ -14,6 +14,7 @@
 
 #include "library/browser_view_mode.h"
 #include "library/library_sort_mode.h"
+#include "reader/reader_custom_bindings.h"
 #include "settings/prefs_book_state.h"
 
 #include <stdint.h>
@@ -62,6 +63,11 @@ public:
   void EndSavedBookBookmarks();
   void ApplySavedBookState(Book *book) const;
   App *GetApp() const { return app; }
+  reader_custom_bindings::PhysKey CtrlBinding(
+      reader_custom_bindings::CustomReaderAction action) const;
+  void SetCtrlBinding(reader_custom_bindings::CustomReaderAction action,
+                      reader_custom_bindings::PhysKey key);
+  void ResetCtrlBindings();
   long modtime;
   bool swapshoulder;
   bool time24h;
@@ -69,6 +75,10 @@ public:
   BrowserViewMode browser_view_mode;
   bool fixed_layout_rtl;
   bool fixed_layout_wide_top_screen;
+  // R09-BOOKVIEW: experimental dual-screen pair reading for CBZ books.
+  bool fixed_layout_book_view;
+  // R09-FINAL: Dual Screen reading mode preference (landscape CBZ only).
+  bool fixed_layout_dual_screen;
   bool circle_pad_page_turn;
   bool disable_ebook_images;
   // ControlScheme ids (reader/reader_control_scheme.h), per orientation group
@@ -79,6 +89,20 @@ public:
   uint8_t screens_off_min;
   std::string last_seen_version; // release notes shown once per version
   LibrarySortMode library_sort_mode;
+  // Custom reader key bindings. KEY_NONE (255) means "use the scheme default"
+  // for that action; any other PhysKey overrides it. Stored per action so old
+  // configs (without these fields) keep the scheme defaults.
+  uint8_t ctrl_page_next;
+  uint8_t ctrl_page_prev;
+  uint8_t ctrl_scroll_next;
+  uint8_t ctrl_scroll_prev;
+  uint8_t ctrl_zoom_in;
+  uint8_t ctrl_zoom_out;
+  uint8_t ctrl_reading_mode;
+  uint8_t ctrl_reader_menu;
+  uint8_t ctrl_chapter_next;
+  uint8_t ctrl_chapter_prev;
+  uint8_t ctrl_exit_reader;
   // Folders the user configured in the prefs file; empty means automatic.
   std::string font_dir_pref;
   std::string book_dir_pref;

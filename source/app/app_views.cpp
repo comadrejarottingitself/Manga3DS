@@ -9,6 +9,9 @@
 */
 
 #include "app/app.h"
+#include "manga_reader_options.h"
+#include "manga_motion.h"
+#include "manga_audit19.h"
 #include "app/library_controller.h"
 
 #include <3ds.h>
@@ -51,6 +54,13 @@ void App::ShowFontView(AppMode app_font_mode)
 
 void App::ShowLibraryView()
 {
+  auto &exitState=manga_reader::options();
+  const bool leaving=exitState.returning && GetMode()==AppMode::Book && GetCurrentBook() && GetCurrentBook()->IsCbz();
+  if(leaving){
+
+    GetCurrentBook()->SuspendFixedLayoutWorkers();
+    audit19::readerLog("r05_exit",-1,"start_ms=%llu",exitState.returning);
+  }
   fixed_layout_gpu::Software(ts.get(), true);
   ts->SetTopScreenWideMode(false);
   InvalidateImageViewer();
@@ -71,7 +81,28 @@ void App::ShowLibraryView()
     bookcurrent_->CancelReflowPageRequest();
     bookcurrent_->FlushPendingCacheSaves();
     // Persist current page/bookmarks when leaving the reader to browser view.
-    PersistPrefs();
+    if(leaving && App::GetInstance()==this){
+      // The Manga menu blocks the normal application loop. Commit its XML
+      // immediately after the first frame, before accepting new input.
+      exitState.afterPaint=[](){
+        auto started=manga_reader::options().returning;
+        auto paint=osGetTime();
+        App::GetInstance()->PersistPrefs();
+        const auto saved=osGetTime();
+        for(int gpu=0;gpu<=1;++gpu){
+          auto &m=manga_reader::motion(gpu!=0);
+          if(!m.total.n)continue;
+          audit19::readerLog("r05_motion",-1,
+            "gpu=%d frames=%u intervals=%u median_ms=%u p95_ms=%u max_ms=%u over50=%u draw95=%u present95=%u first95=%u total95=%u",
+            gpu,(unsigned)m.total.n,(unsigned)m.intervals.n,m.intervals.percentile(50),
+            m.intervals.percentile(95),(unsigned)m.intervals.peak,m.slow,
+            m.draw.percentile(95),m.present.percentile(95),m.first.percentile(95),m.total.percentile(95));
+          m=manga_reader::Motion{};
+        }
+        audit19::readerLog("r05_menu",-1,"paint_ms=%llu prefs_ms=%llu",
+            (unsigned long long)(paint-started),(unsigned long long)(saved-paint));
+      };
+    }else PersistPrefs();
     // Keep recently-opened ordering in sync when returning from reader mode.
     if (prefs && prefs->library_sort_mode == LIBRARY_SORT_RECENT)
       ReSortLibraryBooks();
@@ -100,6 +131,21 @@ void App::ShowSettingsView(bool from_book)
   InvalidateImageViewer();
   InvalidateSearch(false);
   settings_controller_->ShowSettingsView(from_book);
+}
+
+void App::ShowControlsView(AppMode return_mode)
+{
+  nav_.prefs.controls_return_mode = return_mode;
+  InvalidateImageViewer();
+  InvalidateSearch(false);
+  settings_controller_->ShowControlsView();
+}
+
+void App::CloseControlsView()
+{
+  const AppMode return_mode = nav_.prefs.controls_return_mode;
+  nav_.prefs.controls_return_mode = AppMode::Prefs;
+  SetMode(return_mode);
 }
 
 void App::ReturnFromPrefs()

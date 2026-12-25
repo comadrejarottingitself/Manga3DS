@@ -16,6 +16,7 @@ struct DecodedUpload {
   std::vector<uint16_t> preview;
   int preview_width = 0, preview_height = 0;
   bool attempted = false;
+  int ink=0;
 
   DecodedUpload(Text *t, uint64_t gen, int w, int h, TextureCache *old = nullptr)
       : text(t), generation(gen), preview_box_width(w), preview_box_height(h),
@@ -48,7 +49,9 @@ struct DecodedUpload {
     if (out.attempted)
       out.texture.Reset();
     out.attempted = true;
-    return out.texture.UploadRgb(out.text, source, out.generation);
+    auto upload=source;
+    upload.ink=out.ink;
+    return out.texture.UploadRgb(out.text, upload, out.generation);
   }
 };
 } // namespace fixed_layout_gpu

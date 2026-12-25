@@ -1,3 +1,4 @@
+#include "manga_reader_options.h"
 /*
     3dslibris - fixed_layout_reader_input.cpp
     New 3DS reader module by Rigle.
@@ -24,6 +25,7 @@
 #include "reader/book_page_nav.h"
 #include "reader/fixed_layout_input_utils.h"
 #include "shared/orientation_utils.h"
+#include "shared/book_view_utils.h"
 #include "ui/text.h"
 
 namespace {
@@ -117,20 +119,44 @@ bool HandleInBook(App &app, Book *book, Text *ts, const FrameInput &input,
     const uint32_t delay_ms = book_renderer::GetFixedLayoutDeferredDelayMs(book);
     app.SetPdfDeferredReadyAtMs(delay_ms ? (osGetTime() + delay_ms) : 0);
   };
+  // R09D-BOOKVIEW: both pages are fitted to their screen, so zoom has no
+  // visible effect. Ignore the zoom keys instead of invalidating every cached
+  // page for a change the reader cannot see.
+  const bool book_view_mode = book->IsCbz() && manga_reader::options().book_view &&
+      !orientation_utils::IsLandscape(app.render_orientation);
+  // R09-FINAL: Dual Screen extends one page across both landscape screens.
+  // Zoom and one-page turns are allowed; touch drags pan directly.
+  const bool dual_screen_mode = book->IsCbz() &&
+      manga_reader::options().dual_screen &&
+      !manga_reader::options().book_view &&
+      orientation_utils::IsLandscape(app.render_orientation);
+  // R09-BOOKVIEW: page turns move one pair in Book View, one page otherwise.
+  const auto turn_page = [&](int direction) {
+    if (book->IsCbz() && manga_reader::options().book_view &&
+        !orientation_utils::IsLandscape(app.render_orientation)) {
+      const int target = book_view_utils::AdvancePair(
+          (int)book->GetPosition(), (int)pagecount, direction);
+      if (target == (int)book->GetPosition())
+        return false;
+      return book_nav::SetPage(book, ts, (uint16_t)target, true);
+    }
+    return book_nav::TurnPage(book, ts, pagecurrent, pagecount, direction);
+  };
   const auto draw_viewport = [&]() {
+    if(book->IsCbz())manga_reader::options().quietUntil=osGetTime()+120;
     book_nav::DrawPage(book, ts);
     viewport_drawn = true;
     status_dirty = ViewportDrawOverwroteHud(ts) || status_dirty;
     delay_deferred();
   };
 
-  if (keys & ctrl.zoom_in) {
+  if (!book_view_mode && (keys & ctrl.zoom_in)) {
     if (book_renderer::ChangeFixedLayoutZoom(book, 1)) {
       book_nav::DrawPage(book, ts);
       status_dirty = true;
       delay_deferred();
     }
-  } else if (keys & ctrl.zoom_out) {
+  } else if (!book_view_mode && (keys & ctrl.zoom_out)) {
     if (book_renderer::ChangeFixedLayoutZoom(book, -1)) {
       book_nav::DrawPage(book, ts);
       status_dirty = true;
@@ -138,23 +164,23 @@ bool HandleInBook(App &app, Book *book, Text *ts, const FrameInput &input,
     }
   } else if (reader_input_utils::FixedLayoutSupportsShoulderPageTurn(book->format) &&
              (keys & ctrl.fixed_shoulder_next)) {
-    if (book_nav::TurnPage(book, ts, pagecurrent, pagecount, 1)) {
+    if (turn_page(1)) {
       status_dirty = true;
       delay_deferred();
     }
   } else if (reader_input_utils::FixedLayoutSupportsShoulderPageTurn(book->format) &&
              (keys & ctrl.fixed_shoulder_prev)) {
-    if (book_nav::TurnPage(book, ts, pagecurrent, pagecount, -1)) {
+    if (turn_page(-1)) {
       status_dirty = true;
       delay_deferred();
     }
   } else if (keys & ctrl.fixed_page_next) {
-    if (book_nav::TurnPage(book, ts, pagecurrent, pagecount, 1)) {
+    if (turn_page(1)) {
       status_dirty = true;
       delay_deferred();
     }
   } else if (keys & ctrl.fixed_page_prev) {
-    if (book_nav::TurnPage(book, ts, pagecurrent, pagecount, -1)) {
+    if (turn_page(-1)) {
       status_dirty = true;
       delay_deferred();
     }
@@ -166,7 +192,7 @@ bool HandleInBook(App &app, Book *book, Text *ts, const FrameInput &input,
         status_dirty = true;
         delay_deferred();
       }
-    } else if (book_nav::TurnPage(book, ts, pagecurrent, pagecount, 1)) {
+    } else if (turn_page(1)) {
       status_dirty = true;
       delay_deferred();
     }
@@ -178,17 +204,26 @@ bool HandleInBook(App &app, Book *book, Text *ts, const FrameInput &input,
         status_dirty = true;
         delay_deferred();
       }
-    } else if (book_nav::TurnPage(book, ts, pagecurrent, pagecount, -1)) {
+    } else if (turn_page(-1)) {
       status_dirty = true;
       delay_deferred();
     }
+  } else if (keys & ctrl.reading_mode) {
+    // R09-FINAL: Normal -> Landscape -> Book View -> Dual Screen.
+    app.CycleReadingMode();
+    app.MarkBookLayoutDirty();
+    // Redraw immediately with the new geometry and keep the exact page.
+    book_nav::DrawPage(book, ts);
+    status_dirty = true;
+    delay_deferred();
   } else if (keys & KEY_TOUCH) {
     touchPosition mapped = app.MapTouch(input);
     app.SetPdfTouchDragActive(true);
     book_renderer::SetFixedLayoutViewportInteraction(book, true);
     app.SetPdfTouchLastX((int)mapped.px);
     app.SetPdfTouchLastY((int)mapped.py);
-    if (book_renderer::MoveFixedLayoutViewportToPreview(book, (int)mapped.px,
+    if (!dual_screen_mode &&
+        book_renderer::MoveFixedLayoutViewportToPreview(book, (int)mapped.px,
                                                         (int)mapped.py)) {
       draw_viewport();
     }
@@ -198,17 +233,26 @@ bool HandleInBook(App &app, Book *book, Text *ts, const FrameInput &input,
         pdf_view_utils::TouchMovementExceedsThreshold(
             app.GetPdfTouchLastX(), app.GetPdfTouchLastY(), (int)mapped.px,
             (int)mapped.py, kPdfTouchRerenderDelta)) {
+      const int last_x = app.GetPdfTouchLastX();
+      const int last_y = app.GetPdfTouchLastY();
       app.SetPdfTouchDragActive(true);
       book_renderer::SetFixedLayoutViewportInteraction(book, true);
       app.SetPdfTouchLastX((int)mapped.px);
       app.SetPdfTouchLastY((int)mapped.py);
-      if (book_renderer::MoveFixedLayoutViewportToPreview(book, (int)mapped.px,
-                                                          (int)mapped.py)) {
+      if (dual_screen_mode) {
+        if (last_x >= 0 && last_y >= 0 &&
+            book->PanCbzViewportByPixels((float)((int)mapped.px - last_x),
+                                         (float)((int)mapped.py - last_y))) {
+          draw_viewport();
+        }
+      } else if (book_renderer::MoveFixedLayoutViewportToPreview(
+                     book, (int)mapped.px, (int)mapped.py)) {
         draw_viewport();
       }
     }
   } else if ((keys & ctrl.back_to_library) || (keys & ctrl.open_settings)) {
     if (keys & ctrl.back_to_library) {
+      if(book->IsCbz()) manga_reader::options().returning=osGetTime();
       app.ShowLibraryView();
     } else {
       app.ShowSettingsView(true);
@@ -265,7 +309,14 @@ bool HandleInBook(App &app, Book *book, Text *ts, const FrameInput &input,
 
     float viewport_dx = 0.0f;
     float viewport_dy = 0.0f;
-    const float accel = BuildViewportStickAccel(app.GetPdfStickActiveFrames());
+    float accel = BuildViewportStickAccel(app.GetPdfStickActiveFrames());
+    if(book->IsCbz()){
+      static uint64_t previous=0;
+      const uint64_t now=osGetTime();
+      const uint64_t delta=stick_was_active && previous && now>previous ? now-previous : 17;
+      previous=stick_active?now:0;
+      accel=(1.0f+(accel-1.0f)*0.35f)*std::min(1.65f,std::max(0.85f,float(delta)/16.67f));
+    }
     MapViewportPanToReadingOrientation(
         app.reader_layout.orientation, physical_x * accel, physical_y * accel, &viewport_dx,
         &viewport_dy);
@@ -287,7 +338,11 @@ bool HandleInBook(App &app, Book *book, Text *ts, const FrameInput &input,
 
   // Pump exactly once, after navigation has committed its new position.
   const bool online = book->IsCbz() && manga_online::IsOnlineFolder(book->GetFolderName());
-  if (online || (!status_dirty && !viewport_drawn &&
+  // Let an active transfer run, but keep cache integration and speculative
+  // scheduling off the first pan frames. Service sustained drags periodically.
+  static unsigned panPumps05=0;
+  if(!viewport_drawn || !online)panPumps05=0;
+  if ((online && (!viewport_drawn || (++panPumps05%8)==0)) || (!status_dirty && !viewport_drawn &&
       !(held & KEY_TOUCH) && keys == 0 &&
       book_renderer::HasPendingFixedLayoutDeferredWork(book) &&
       osGetTime() >= app.GetPdfDeferredReadyAtMs())) {

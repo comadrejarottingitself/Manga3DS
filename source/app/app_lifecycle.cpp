@@ -21,6 +21,8 @@
 #include "shared/debug_log.h"
 #include "ui/text.h"
 
+extern "C" void MangaDrainPersist15(int) __attribute__((weak));
+
 void App::PrepareForShutdown()
 {
   if (lifecycle_state_.IsShutdownPrepared())
@@ -51,6 +53,12 @@ void App::PrepareForShutdown()
   nav_.browser.wait_input_release = true;
   nav_.browser.last_interaction_ms = osGetTime();
   ResetPageRepeat();
+
+  // R08F-FINAL: finish deferred return bookmark/progress before the final
+  // preference save and close. A queued page-index cache snapshot may be
+  // dropped (it is reconstructible).
+  if (MangaDrainPersist15)
+    MangaDrainPersist15(0);
 
   PersistPrefs();
   EndReadingSession();
@@ -136,6 +144,8 @@ void App::HandleAppletSuspend()
 {
   if (lifecycle_state_.IsSuspendHandled())
     return;
+  if (MangaDrainPersist15)
+    MangaDrainPersist15(0);
   OnReaderAppletSuspendRequested();
   lifecycle_state_.SetSuspendHandled(true);
 }

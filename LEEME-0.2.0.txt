@@ -1,0 +1,21 @@
+Manga3DS 0.2.0 — NOCTURNE
+========================
+Versión final privada preparada para revisar, no publicada todavía.
+Title ID 000400000F4A7300; TMD 35 (revisión interna, versión pública 0.2.0).
+Icono 24×24 original de Claude indicado por el usuario; 48×48 a escala 2×.
+No borrar cachés HOME ni archivos del usuario. Instalar sobre la existente.
+FBI → SD → cias → Manga3DS-0.2.0.cia → Install CIA.
+Desde ZIP: sha256sum -c SHA256SUMS; bash instalar-020.sh /ruta/microSD.
+HBL: copia Manga3DS-0.2.0.3dsx a /3ds/manga3ds/Manga3DS.3dsx.
+Primer inicio de la 0.2.0 (también al actualizar): confirma idioma de interfaz,
+comadreja, idioma de manga con pares de fuentes y tutorial obligatorio de 7
+lecciones. Se sugieren las preferencias anteriores; no se borra progreso.
+START permite salir y retomar el paso pendiente; SELECT no omite la guía.
+Tras terminar, no vuelve a aparecer. Repetición posterior opcional en Ajustes.
+Modo recomendado Normal; Horizontal, Libro y Doble pantalla experimentales.
+Ajustes → Logs de prueba antes de usar; al salir normal:
+bash recoger-logs-020.sh /ruta/microSD
+Prueba final: confirmar icono y primer arranque en SD de prueba respaldada,
+nunca borres archivos reales para simular una instalación.
+Consulta auditoría incluida. La R12-FINAL se probó en New 2DS XL;
+la revisión de icono/arranque de 0.2.0 requiere confirmar físicamente.

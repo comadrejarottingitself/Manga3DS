@@ -34,6 +34,16 @@ int main() {
         assert(pixels[40 * 400 + width - 25] != kBackground);
         CheckOutside(pixels, width, height);
         std::fill(pixels.begin(), pixels.end(), kBackground);
+        ts.test_pixel_writes=true;
+        button.DrawNocturne(pixels.data(),true);
+        assert(pixels[40 * 400 + width - 25] != kBackground);
+        assert(!ts.text_color_override);
+        CheckOutside(pixels,width,height);
+        std::fill(pixels.begin(),pixels.end(),kBackground);
+        button.Move(width-20,height-20);button.DrawNocturne(pixels.data(),true);
+        CheckOutside(pixels,width,height);
+        assert(!ts.text_color_override);ts.test_pixel_writes=false;
+        std::fill(pixels.begin(),pixels.end(),kBackground);
         // Draw partly beyond the edge: adjacent buffer columns/rows are
         // canaries.
         button.Move(width - 20, height - 20);

@@ -9,7 +9,9 @@ struct KeyMap {
   uint32_t a = 1u << 8, b = 1u << 9, x = 1u << 10, y = 1u << 11;
   uint32_t l = 1u << 12, r = 1u << 13, zl = 1u << 14, zr = 1u << 15;
   uint32_t start = 1u << 16, select = 1u << 17;
-  uint32_t downrepeat = 1u << 18;
+  uint32_t cstick_up = 1u << 18, cstick_down = 1u << 19;
+  uint32_t cstick_left = 1u << 20, cstick_right = 1u << 21;
+  uint32_t downrepeat = 1u << 22;
 };
 
 // Golden masks captured from the pre-scheme BuildPortraitControls and

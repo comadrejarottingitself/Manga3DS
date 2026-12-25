@@ -290,7 +290,7 @@ public:
   void SetStylePublisherBlockMarginsOverride(int value);
   int GetStylePublisherHorizontalMarginsOverride() const;
   void SetStylePublisherHorizontalMarginsOverride(int value);
-  int GetOrientation();
+  int GetOrientation() const;
   bool DrawBottomGradientBackground();
   void DrawTopGradientBackground();
   void NotifySpineProgress(unsigned done, unsigned total);
@@ -462,7 +462,10 @@ public:
   bool ChangeCbzZoom(int delta);
   bool MoveCbzViewportToPreview(int touch_x, int touch_y);
   bool TranslateCbzViewport(float dx, float dy);
+  bool PanCbzViewportByPixels(float dx_pixels, float dy_pixels);
   bool JumpCbzChapter(int delta);
+  CbzState *GetCbzState() { return cbz_state; }
+  const CbzState *GetCbzState() const { return cbz_state; }
   bool HasPendingCbzDeferredWork() const;
   u32 GetCbzDeferredDelayMs() const;
   bool PumpDeferredCbzWork(u32 budget_ms);

@@ -389,12 +389,12 @@ bool TextRenderer::EnsureSplashLoaded(bool dark) {
   const std::vector<std::string> splash_paths = paths::GetSplashPathList();
   const std::vector<std::string> candidates = dark
       ? std::vector<std::string>{
-            "romfs:/3ds/3dslibris/resources/3DSLibris_dark_small.jpg",
-            sdmc_resource_dir + "/3DSLibris_dark_small.jpg",
+            "romfs:/3ds/3dslibris/resources/Manga3DS_dark_small.jpg",
+            sdmc_resource_dir + "/Manga3DS_dark_small.jpg",
         }
       : std::vector<std::string>{
-            "romfs:/3ds/3dslibris/resources/3DSLibris_light_small.jpg",
-            sdmc_resource_dir + "/3DSLibris_light_small.jpg",
+            "romfs:/3ds/3dslibris/resources/Manga3DS_light_small.jpg",
+            sdmc_resource_dir + "/Manga3DS_light_small.jpg",
             splash_paths[0],
             splash_paths[1],
         };
@@ -486,10 +486,10 @@ void TextRenderer::DrawFallbackSplash() {
   SetStyle(TEXT_STYLE_BROWSER);
   parent->SetPixelSize(16);
   SetPen(20, 44);
-  PrintString("3dslibris");
+  PrintString("Manga3DS");
   parent->SetPixelSize(12);
   SetPen(22, 66);
-  PrintString("by Rigle");
+  PrintString("comadreja");
 
   parent->SetPixelSize((u8)savedPixelSize);
   SetStyle(savedStyle);

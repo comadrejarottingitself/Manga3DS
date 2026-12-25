@@ -32,6 +32,7 @@
 #include "app/app.h"
 #include "app/screen_idle_controller.h"
 #include "shared/boot_trace.h"
+#include "manga_audit19.h"
 #include "shared/debug_log.h"
 #include "shared/path_constants.h"
 #include "app/version.h"
@@ -169,8 +170,9 @@ int main(int argc, char **argv) {
     // demanding tasks. Disabled to test.
   }
 
-  extern void MangaBoot();
-  MangaBoot();
+  extern void MangaBoot(bool);
+  MangaBoot(is_new_3ds);
+  audit19::sessionInit(is_new_3ds);
 
   boot_trace::Boot("before romfsInit");
   bool romfs_ready =
@@ -206,6 +208,7 @@ int main(int argc, char **argv) {
            app->IsHomebrewEnvironment() ? "3dsx/homebrew" : "cia/title",
            result);
   app->PrepareForShutdown();
+  audit19::sessionEnd();
 
   // Clean up and exit. App destructor will handle resource cleanup.
   DBG_LOG(app, "SHUTDOWN App destructor begin");

@@ -148,7 +148,7 @@ namespace
   // Prints instructions to the console for how to properly install the app on the SD card, including which files are missing, to help users resolve installation issues.
   static void PrintInstallHelpToConsole(const std::vector<std::string> &missing)
   {
-    printf("\n[FAIL] Incomplete SD install for 3dslibris.\n\n");
+    printf("\n[FAIL] Incomplete SD install for Manga3DS.\n\n");
     printf("Download and extract:\n");
     printf("  Manga3DS.zip\n");
     printf("from GitHub Releases into the SD root:\n");
@@ -328,7 +328,7 @@ int StartupController::RunBootSequence()
                       "and extract it to sdmc:/",
                       "Expected folder: sdmc:/3ds/manga3ds/book",
                       "or sdmc:/config/manga3ds/book",
-                     "or include books in romfs:/3ds/3dslibris/book"},
+                     "or use the books bundled in the CIA/3DSX"},
                      true);
       boot_trace::Boot("startup find books failed");
       return HaltOnFatalBootStatus();

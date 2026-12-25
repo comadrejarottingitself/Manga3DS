@@ -510,6 +510,13 @@ bool HandleInBook(App &app, Book *book, Text *ts, Prefs * /*prefs*/,
       ts->MarkAllScreensDirty();
       book_nav::DrawPage(book, ts);
       status_dirty = true;
+    } else if (keys & ctrl.reading_mode) {
+      const u8 next_orientation = app.landscape
+                                      ? app.portrait_orientation
+                                      : orientation_utils::ORIENT_LANDSCAPE;
+      app.SetOrientation(next_orientation);
+      app.MarkBookLayoutDirty();
+      status_dirty = true;
     } else if (keys & ctrl.focus_hold) {
       // focus_hold without hold: consumed by hold-arm; no-op here
     } else if (keys & KEY_TOUCH) {

@@ -323,7 +323,7 @@ void Book::SetStylePublisherHorizontalMarginsOverride(int value) {
   style_publisher_horizontal_margins_override = value;
 }
 
-int Book::GetOrientation() {
+int Book::GetOrientation() const {
   return ctx.orientation ? *ctx.orientation : 0;
 }
 

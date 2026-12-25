@@ -6,6 +6,7 @@
 #include "book/book_renderer.h"
 #include "reader/book_page_nav.h"
 #include "reader/reader_controls.h"
+#include "reader/reader_custom_bindings.h"
 #include "shared/debug_log.h"
 #include "shared/orientation_utils.h"
 #include "settings/prefs.h"
@@ -278,8 +279,12 @@ void ReaderController::RunSearchFrame(const FrameInput &input) {
       StartSearch((keys & app_.key.l) != 0, false);
     } else if (keys & (KEY_DLEFT | KEY_DRIGHT | KEY_DUP | KEY_DDOWN)) {
       const bool landscape = orientation_utils::IsLandscape(book->GetOrientation());
-      const ReaderControls controls = BuildReaderControls(
+      ReaderControls controls = BuildReaderControls(
           SelectedControlScheme(app_.prefs.get(), landscape), landscape, app_.key);
+      const reader_custom_bindings::CustomBindings custom_bindings =
+          reader_custom_bindings::CustomBindingsFromPrefs(app_.prefs.get());
+      reader_custom_bindings::ApplyCustomBindings(controls, custom_bindings,
+                                                  app_.key);
       const int delta = (keys & controls.page_next) ? 1 : (keys & controls.page_prev) ? -1 : 0;
       if (delta) {
         const bool cancelled=s.engine.GetStatus()==text_search::Searching;

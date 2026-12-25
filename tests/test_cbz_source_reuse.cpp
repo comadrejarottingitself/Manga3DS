@@ -27,7 +27,7 @@ bool CbzArchiveReader::Read(const std::string &, const CbzPageEntry &, std::vect
 }
 const char *GetLastCbzArchiveError() { return "read failed"; }
 const char *GetLastCbzDecodeError() { return "decode failed"; }
-bool DecodeCbzPageImageWithContext(const std::vector<unsigned char> &, int z, int, int, CbzDecodedPage *d, fz_context **, const raster_image::Rgb8Sink *) {
+bool DecodeCbzPageImageWithContext(const std::vector<unsigned char> &, int z, int, int, CbzDecodedPage *d, fz_context **, const raster_image::Rgb8Sink *, bool) {
   ++decodes; attempted_zooms.push_back(z);
   if (z > max_decode_zoom) return false;
   d->original_width = 600; d->original_height = 900;
@@ -64,6 +64,8 @@ static void TestInitialFitKeepsEveryCorner() {
   assert(screen[127*400]==0x7777 && screen[272*400]==0x7777);
 }
 int main() {
+  auto &quality=manga_reader::options();quality.model=5;quality.profile=2;quality.sharp=0;
+  { FixtureState v;Book::CbzState::CbzWorker w;v.worker=&w;v.current_interactive.zoom_index=2;v.current_interactive.pixels.assign(10,55);auto address=v.current_interactive.pixels.data();v.future.emplace_back();v.future.front().zoom_index=v.future.front().interactive.zoom_index=2;assert(ReuseCbzSamples(v,2,4));assert(v.current_interactive.pixels.data()==address && v.future.front().interactive.zoom_index==4);assert(!ReuseCbzSamples(v,4,5));v.current_interactive.zoom_index=5;assert(ReuseCbzSamples(v,5,4));assert(v.current_interactive.pixels.data()==address);v.worker=nullptr; }
 #include "audit14/replay.inc"
   {
     Book::CbzState s;
@@ -123,6 +125,21 @@ int main() {
   ResetCbzPageBitmap(&reset_source);
   assert(reset_source.bitmap.pixels.capacity() == 0 && "source reset must release storage");
   TestInitialFitKeepsEveryCorner();
+  {
+    FixtureState pan;
+    pan.page_width=1013;pan.page_height=1600;
+    for(int z=2;z<=6;z++){
+      pan.viewport.zoom_index=z;
+      pan.viewport.center_x=pan.viewport.center_y=.5f;
+      auto r=ComputeCurrentCbzViewport(&pan);
+      bool moved=PanCbzScreen(&pan,0,.03f);
+      if(z==2){assert(!moved);continue;}
+      assert(moved && std::abs((pan.viewport.center_y-.5f)/r.height-.021f)<.00001f);
+      PanCbzScreen(&pan,99,99);
+      assert(!PanCbzScreen(&pan,1,1));
+    }
+    puts("PASS pan zoom 2-6 and edge clamping");
+  }
   FixtureState s;
   assert(EnsureCbzPreviewCache(&s, 0));
   assert(EnsureCbzInteractiveCache(&s, 0));
@@ -156,11 +173,11 @@ int main() {
   bucket.current_source.bitmap.height = 100;
   bucket.current_interactive.page = -1;
   assert(EnsureCbzInteractiveCache(&bucket, 0) && reads == bucket_reads + 1);
-  // The deferred path still decodes a cheap preview, not full zoom.
+  // A deferred preview now shares the SS sampling floor.
   debug_runtime::sync = false;
   FixtureState deferred;
   assert(EnsureCbzPreviewCache(&deferred, 0));
-  assert(deferred.current_source.zoom_index == 0);
+  assert(deferred.current_source.zoom_index == 4);
   // A failed high-resolution decode must retain the low-resolution fallback.
   debug_runtime::sync = true; max_decode_zoom = 0;
   FixtureState fallback;

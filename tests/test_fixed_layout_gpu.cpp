@@ -21,10 +21,50 @@ struct App {
 };
 #define PERF_TURN_SCOPE(slot) ((void)0)
 #include "gpu_present_under_test.inc"
+#include "stream.inc"
 using namespace fixed_layout_gpu;
 int main(int argc, char **argv) {
   const std::string mode = argc > 1 ? argv[1] : "reset";
   App app;
+  if(mode=="old05"){
+    TextureCache stream;
+    gpu.wide=false;
+    std::vector<u16> bmp(360*568,456);
+    assert(!QueueStream04(app.ts.get(),stream,1,bmp,360,568,{0,0,1,1},240,400,1024));
+    for(int i=0;i<180;++i){
+      const auto count=gpu.transfers.size();
+      assert(QueueStream04(app.ts.get(),stream,1,bmp,360,568,{0,i/360.f,1,0.5f},240,400,2u<<20));
+      assert(Present(app.ts.get()));
+      if(i)assert(gpu.transfers.size()==count);
+    }
+    stream.Reset();Software(app.ts.get(),true);Shutdown(app.ts.get());
+    assert(bmp.front()==456 && gpu.live_textures==0 && gpu.linear_blocks.empty());
+    puts("PASS Old 400, 180 frames, budget rejection, retained CPU pixels");
+    return 0;
+  }
+  if(mode=="stream04"){
+    TextureCache stream;
+    gpu.wide=true;
+    std::vector<u16> pages(540*853,123);
+    for(int generation=1;generation<=3;++generation){
+      for(int i=0;i<120;++i){
+        const auto n=gpu.transfers.size();
+        assert(QueueStream04(app.ts.get(),stream,generation,pages,540,853,
+          {i/240.f,0.12f,0.5f,0.6f},240,400));
+        assert(Present(app.ts.get()));
+        assert(stream.Matches(generation));
+        if(i)assert(gpu.transfers.size()==n);
+        if(i==0)assert(gpu.transfers.size()>n);
+      }
+    }
+    assert(!QueueStream04(app.ts.get(),stream,4,pages,540,852,{0,0,1,1},240,400));
+    assert(pages.size()==540*853 && pages.front()==123);
+    stream.Reset();Software(app.ts.get(),true);
+    Shutdown(app.ts.get());
+    assert(gpu.live_textures==0 && gpu.linear_blocks.empty());
+    puts("PASS 360 stream frames, 3 generations, no repeated texture copies");
+    return 0;
+  }
   if (mode == "decoded_retry") {
     std::vector<unsigned char> samples(2048u * 2048u * 3u, 90);
     DecodedUpload upload(app.ts.get(), 7, 85, 115);

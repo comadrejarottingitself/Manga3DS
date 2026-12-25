@@ -1,3 +1,4 @@
+#include "formats/cbz/manga_detail.h"
 #include "formats/common/fixed_layout_tile_grid_utils.h"
 #include <algorithm>
 #include <cmath>
@@ -120,6 +121,20 @@ template <int Components> struct Rgb8Reader {
     return (uint16_t)((r >> 3 << 11) | (g >> 2 << 5) | (b >> 3));
   }
 };
+struct InkReader {
+  const raster_image::Rgb8View &s;
+  const unsigned char *Row(int y) const {return s.samples+(size_t)y*s.stride;}
+  uint16_t Pixel(const unsigned char *row,int x) const {
+    const unsigned char *p=row+x*s.components;
+    const int k=s.components<3?0:1;
+    const int g=p[k]>>2;
+    const uint16_t c=(uint16_t)(((p[0]>>3)<<11)|(g<<5)|(p[2*k]>>3));
+    if(g<=1 || g>=62 || x==0 || x==s.width-1 || row==s.samples || row==Row(s.height-1))return c;
+    p+=k;
+    return manga_detail::pixel(c,g,p[-s.components]>>2,p[-s.stride]>>2,
+                               p[s.components]>>2,p[s.stride]>>2,s.ink);
+  }
+};
 template <typename Reader>
 bool Swizzle(const Tile &t, const Reader &reader, int width, int height,
              size_t first, size_t count, uint16_t *out) {
@@ -191,6 +206,8 @@ bool SwizzleRgb8Chunk(const Tile &t, const raster_image::Rgb8View &s,
                       size_t first, size_t count, uint16_t *out) {
   if (!s.Valid())
     return false;
+  if(s.ink && s.width<=2048 && (size_t)s.width*s.height<=2048u*2048u)
+    return Swizzle(t,InkReader{s},s.width,s.height,first,count,out);
   switch (s.components) {
   case 1:
     return Swizzle(t, Rgb8Reader<1>{s.samples, s.stride}, s.width, s.height,

@@ -8,12 +8,16 @@ struct Adjacent15 {
  Network net;
  CURLM *multi=nullptr;
  CURL *handle=nullptr;
- string active,body,attempt,prepared,imageUrl;
+ string active,body,attempt,prepared,imageUrl,requestRef;
+ string inmangaHtml;
+ List indexPages;
+ bool indexReady=false,inmangaIndex=false,inmangaSecond=false;
  map<string,string> images16;
  size_t cursor=0;
  bool reverse=false;
  uint32_t transferId=0;
  u64 started=0;
+ bool inFlight=false,recorded=false;
  static size_t receive16(char *ptr,size_t size,size_t n,void *opaque){
   auto &self=*static_cast<Adjacent15*>(opaque);
   size_t remaining=6u*1024u*1024u;
@@ -34,8 +38,34 @@ struct Adjacent15 {
  u64 stamp=0;
  int lastPage=-1;
  void cancelRequest(bool completed=false){
-  if(handle){if(!completed)audit19::prediction("request_drop",-1,audit19::urlId(active),"detached",-1,-1,osGetTime()-started,transferId);curl_multi_remove_handle(multi,handle);curl_easy_cleanup(handle);handle=nullptr;}
-  active.clear();string().swap(body);
+  if(handle){
+   if(!completed){
+    audit19::prediction("request_drop",-1,audit19::urlId(active),"detached",-1,-1,osGetTime()-started,transferId);
+    // A dropped prediction consumed network/time. Count it as a voluntary
+    // cancellation (ok=false, cancelled=true) without inflating failures.
+    if(inFlight&&!recorded){
+     long status=0,conns=0,redirs=0;
+     double dns=0,tcp=0,tls=0,first=0,total=0;
+     curl_easy_getinfo(handle,CURLINFO_RESPONSE_CODE,&status);
+     curl_easy_getinfo(handle,CURLINFO_NAMELOOKUP_TIME,&dns);
+     curl_easy_getinfo(handle,CURLINFO_CONNECT_TIME,&tcp);
+     curl_easy_getinfo(handle,CURLINFO_APPCONNECT_TIME,&tls);
+     curl_easy_getinfo(handle,CURLINFO_STARTTRANSFER_TIME,&first);
+     curl_easy_getinfo(handle,CURLINFO_TOTAL_TIME,&total);
+     curl_easy_getinfo(handle,CURLINFO_NUM_CONNECTS,&conns);
+     curl_easy_getinfo(handle,CURLINFO_REDIRECT_COUNT,&redirs);
+     manga_net::RecordHttp((uint64_t)body.size(),conns,redirs,
+       false /*timedOut*/,false /*retried*/,
+       long(dns*1000),long(tcp*1000),long(tls*1000),long(first*1000),long(total*1000),
+       false /*ok*/,true /*cancelled: voluntary drop, not CURLE_ABORTED_BY_CALLBACK*/);
+    }
+   }
+   curl_multi_remove_handle(multi,handle);curl_easy_cleanup(handle);handle=nullptr;
+  }
+  inFlight=false;recorded=false;
+  active.clear();string().swap(body);string().swap(inmangaHtml);string().swap(requestRef);
+  inmangaIndex=false;inmangaSecond=false;
+  if(!completed){indexReady=false;indexPages.clear();}
  }
  void clear(bool keepPool=false){
   cancelRequest();if(!keepPool&&multi){curl_multi_cleanup(multi);multi=nullptr;}
@@ -45,24 +75,39 @@ struct Adjacent15 {
  ~Adjacent15(){clear();}
  void start(const string &url,bool image=false){
   if(url.empty()||handle||url==attempt||url==prepared)return;
+  // InManga chapter page lists need a second HTTP request for controls. Run
+  // both non-blockingly on the existing curl_multi engine: the UI thread only
+  // polls, and a single handle/multi keeps the current concurrency.
+  const bool inmangaChapter=!image&&providerOf(url)=='I'&&inmangaChapterUrl(url);
+  if(!image&&providerOf(url)=='I'&&!inmangaChapter)return;
   attempt=url;
   if(!net.init())return;
-  if(!multi){multi=curl_multi_init();if(multi)curl_multi_setopt(multi,CURLMOPT_MAXCONNECTS,3L);}
+  if(!multi){multi=curl_multi_init();if(multi)curl_multi_setopt(multi,CURLMOPT_MAXCONNECTS,4L);}
   if(!multi)return;
   handle=curl_easy_duphandle(net.h);if(!handle)return;
-  active=url;started=osGetTime();body.clear();
+  manga_online::AttachShare(handle);
+  active=url;started=osGetTime();body.clear();inFlight=false;recorded=false;
+  inmangaIndex=inmangaChapter;inmangaSecond=false;string().swap(inmangaHtml);
   transferId=audit19::nextTransfer();
   audit19::prediction("request",-1,audit19::urlId(url),image?"image":"index",-1,-1,0,transferId);
-  curl_easy_setopt(handle,CURLOPT_URL,url.c_str());
+  const string fetchUrl=image?url:providerApiUrl(url);
+  requestRef=image?prepared:(providerOf(url)=='M'?string(MSITE)+"/":string());
+  curl_easy_setopt(handle,CURLOPT_URL,fetchUrl.c_str());
   curl_easy_setopt(handle,CURLOPT_WRITEDATA,&body);
+  curl_easy_setopt(handle,CURLOPT_REFERER,requestRef.empty()?nullptr:requestRef.c_str());
   if(image){
-   curl_easy_setopt(handle,CURLOPT_REFERER,prepared.c_str());
    curl_easy_setopt(handle,CURLOPT_WRITEFUNCTION,receive16);
    curl_easy_setopt(handle,CURLOPT_WRITEDATA,this);
   }
   curl_easy_setopt(handle,CURLOPT_NOPROGRESS,1L);
-  curl_easy_setopt(handle,CURLOPT_TIMEOUT,image?16L:10L);
+  curl_easy_setopt(handle,CURLOPT_CONNECTTIMEOUT,8L);
+  curl_easy_setopt(handle,CURLOPT_LOW_SPEED_LIMIT,1024L);
+  curl_easy_setopt(handle,CURLOPT_LOW_SPEED_TIME,10L);
+  curl_easy_setopt(handle,CURLOPT_DNS_CACHE_TIMEOUT,300L);
+  curl_easy_setopt(handle,CURLOPT_BUFFERSIZE,65536L);
+  curl_easy_setopt(handle,CURLOPT_TIMEOUT,image?30L:12L);
   if(curl_multi_add_handle(multi,handle)!=CURLM_OK)cancelRequest();
+  else {inFlight=true;recorded=false;}
  }
  bool poll(string &url,string &html){
   if(!handle)return false;
@@ -71,12 +116,51 @@ struct Adjacent15 {
   if(running)return false;
   int pending=0;auto msg=curl_multi_info_read(multi,&pending);
   long code=0;curl_easy_getinfo(handle,CURLINFO_RESPONSE_CODE,&code);
-  bool ok=msg&&msg->data.result==CURLE_OK&&code==200;
+  double dns=0,tcp=0,tls=0,first=0,total=0;long conns=0,redirs=0;
+  curl_easy_getinfo(handle,CURLINFO_NAMELOOKUP_TIME,&dns);
+  curl_easy_getinfo(handle,CURLINFO_CONNECT_TIME,&tcp);
+  curl_easy_getinfo(handle,CURLINFO_APPCONNECT_TIME,&tls);
+  curl_easy_getinfo(handle,CURLINFO_STARTTRANSFER_TIME,&first);
+  curl_easy_getinfo(handle,CURLINFO_TOTAL_TIME,&total);
+  curl_easy_getinfo(handle,CURLINFO_NUM_CONNECTS,&conns);
+  curl_easy_getinfo(handle,CURLINFO_REDIRECT_COUNT,&redirs);
+  const CURLcode rc=msg?msg->data.result:CURLE_OK;
+  bool ok=msg&&rc==CURLE_OK&&code==200;
+  // R08F2B: do not count a spurious poll without CURLMSG_DONE as a request.
+  if(msg){
+   manga_net::RecordHttp((uint64_t)body.size(),conns,redirs,
+     rc==CURLE_OPERATION_TIMEDOUT,false,
+     long(dns*1000),long(tcp*1000),long(tls*1000),long(first*1000),long(total*1000),ok,
+     rc==CURLE_ABORTED_BY_CALLBACK);
+   inFlight=false;recorded=true;
+  }
+  if(inmangaIndex&&!inmangaSecond){
+   url=active;
+   audit19::prediction("response",-1,audit19::urlId(url),ok?"ok":"failed",(int)code,
+     msg?(int)msg->data.result:-1,osGetTime()-started,transferId,
+     ("bytes="+to_string(body.size())+" stage=chapter").c_str());
+   if(!ok){metric("neighbor_failure",url,started);cancelRequest(true);return true;}
+   inmangaHtml.swap(body);
+   curl_multi_remove_handle(multi,handle);
+   curl_easy_setopt(handle,CURLOPT_URL,inmangaControlsUrl(active).c_str());
+   curl_easy_setopt(handle,CURLOPT_REFERER,active.c_str());
+   curl_easy_setopt(handle,CURLOPT_WRITEDATA,&body);
+   body.clear();
+   if(curl_multi_add_handle(multi,handle)!=CURLM_OK){metric("neighbor_failure",url,started);cancelRequest(true);return true;}
+   inFlight=true;recorded=false;
+   inmangaSecond=true;
+   return false;
+  }
   url=active;
   audit19::prediction("response",-1,audit19::urlId(url),ok?"ok":"failed",(int)code,
-    msg?(int)msg->data.result:-1,osGetTime()-started,transferId,("bytes="+to_string(body.size())).c_str());
+    msg?(int)msg->data.result:-1,osGetTime()-started,transferId,
+    ("bytes="+to_string(body.size())+(inmangaIndex?" stage=controls":"")).c_str());
   metric(ok?"neighbor_ready":"neighbor_failure",url,started);
-  if(ok)html.swap(body);
+  if(ok){
+   if(inmangaIndex){
+    indexPages=inmangaPageUrls(body,inmangaHtml,url);indexReady=true;
+   }else html.swap(body);
+  }
   cancelRequest(true);return true;
  }
 };
@@ -146,29 +230,47 @@ struct Prediction17{
  void pump(bool warm=true){
   string url,data;
   if(!job.poll(url,data))return;
+  if(job.indexReady){
+   job.indexReady=false;List list;list.swap(job.indexPages);
+   if(chapter.empty()||url!=chapter||list.empty()||list.size()>policy::kMaxPages){
+    audit19::prediction("index_parse_failed",page,audit19::urlId(url),
+                        list.empty()?"no_pages":"too_many_pages");
+    return;
+   }
+   acceptIndex(url,move(list),warm);
+   return;
+  }
   if(data.empty()){
    audit19::prediction("empty_response",page,audit19::urlId(url),"empty");
    return;
   }
   accept(url,move(data),warm);
  }
+ void acceptIndex(const string &url,List list,bool warm){
+  if(chapter.empty()||url.empty()||url!=chapter)return;
+  if(list.empty()||list.size()>policy::kMaxPages){
+   audit19::prediction("index_parse_failed",page,audit19::urlId(url),
+                       list.empty()?"no_pages":"too_many_pages");
+   return;
+  }
+  job.prepared=url;job.stamp=osGetTime();job.urls=move(list);
+  const int count=(int)job.urls.size();
+  if(!usableBookmark19(page,total,count))page=0;
+  total=count;
+  job.imageUrl=job.urls[page];
+  audit19::prediction("index_ready",page,audit19::urlId(url),"ok",200,0,0,
+                      0,("pages="+std::to_string(count)).c_str());
+  if(warm&&!manga_online::WarmPage(chapter,job.imageUrl))job.start(job.imageUrl,true);
+ }
  void accept(const string &url,string data,bool warm){
   if(chapter.empty()||url.empty())return;
   if(url==chapter){
-   auto list=pages(move(data),base(chapter));
-   if(list.empty()||list.size()>policy::kMaxPages){
-    audit19::prediction("index_parse_failed",page,audit19::urlId(url),
-                        list.empty()?"no_pages":"too_many_pages");
+   if(providerOf(chapter)=='I'){
+    audit19::prediction("index_skip",page,audit19::urlId(url),"second_request");
     return;
    }
-   job.prepared=url;job.stamp=osGetTime();job.urls=move(list);
-   const int count=(int)job.urls.size();
-   if(!usableBookmark19(page,total,count))page=0;
-   total=count;
-   job.imageUrl=job.urls[page];
-   audit19::prediction("index_ready",page,audit19::urlId(url),"ok",200,0,0,
-                       0,("pages="+std::to_string(count)).c_str());
-   if(warm&&!manga_online::WarmPage(chapter,job.imageUrl))job.start(job.imageUrl,true);
+   auto list=fetchPages(job.net,chapter,data);
+   acceptIndex(url,move(list),warm);
   }else if(url==job.imageUrl&&valid(chapter)){
    job.images16[url].swap(data);
    audit19::prediction("image_ready",page,audit19::urlId(url),"ok",200,0,0,
@@ -200,10 +302,13 @@ void gridPredict18(const string &parent,const string &chapter,bool localCopy){
  auto &p=prediction17;
  p.select(localCopy?"":chapter);
  if(localCopy)return;
- if(!p.tried&&osGetTime()-p.since>=220){
+ // R08F2B: start the first-page prediction earlier in the chapter grid.
+ // A selection change still cancels and recreates the request, so fast
+ // scrolling does not keep stale downloads alive.
+ if(!p.tried&&osGetTime()-p.since>=80){
   p.tried=true;p.chapter=chapter;
   warmGrid19(p,parent,chapter);
  }
  if(p.job.handle)p.pump();
 }
-void gridCancel18(){prediction17.park();prediction17.reset();}
+void gridCancel18(){prediction17.park();prediction17.reset(true);}

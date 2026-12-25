@@ -8,7 +8,7 @@ struct touchPosition {int px=0,py=0;};struct SwkbdState{};
 u8 topBuf[400*240*3],bottomBuf[320*240*3];
 u8* gfxGetFramebuffer(int s,int,void*,void*){return s==GFX_TOP?topBuf:bottomBuf;}
 void hidScanInput(){}void gfxFlushBuffers(){}void gfxSwapBuffers(){}void gspWaitForVBlank(){}
-bool aptMainLoop(){return true;}int hidKeysDown(){return KEY_B;}int hidKeysDownRepeat(){return 0;}
+bool aptMainLoop(){return true;}int hidKeysDown(){return KEY_B;}int hidKeysDownRepeat(){return 0;}int hidKeysHeld(){return 0;}
 void hidTouchRead(touchPosition*){}void hidSetRepeatParameters(int,int){}
 void swkbdInit(...){}void swkbdSetHintText(...){}void swkbdSetValidation(...){}int swkbdInputText(...){return 0;}
 int socInit(...){return -1;}bool R_FAILED(int r){return r<0;}void socExit(){}

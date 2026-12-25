@@ -17,6 +17,7 @@
 #include "book/book_renderer.h"
 #include "shared/color_utils.h"
 #include "ui/text.h"
+#include "visual/nocturne_legacy_ui.h"
 #include "ui/theme_colors.h"
 #include "settings/go_to_page_slider_utils.h"
 
@@ -140,22 +141,10 @@ void GoToPageDialog::Draw() {
       settings::ClampGoToPageTarget(target_page_, page_count);
   const int fill_w = settings::SliderPageIndexToFillWidth(
       target_page, page_count, layout.slider_w);
-  const int color_mode = app_.ts->GetColorMode();
-  const ThemePalette &palette = GetThemePalette(color_mode);
-  const u16 box_bg = RGB565FromU8(
-      (palette.bgTopR + palette.btnFillTopR) * 0.5f,
-      (palette.bgTopG + palette.btnFillTopG) * 0.5f,
-      (palette.bgTopB + palette.btnFillTopB) * 0.5f);
-  const u16 box_border = RGB565FromU8(
-      palette.btnBorderOuterR, palette.btnBorderOuterG, palette.btnBorderOuterB);
-  const u16 slider_bg = RGB565FromU8(
-      palette.btnFillBotR, palette.btnFillBotG, palette.btnFillBotB);
-  const u16 slider_fill = RGB565FromU8(
-      palette.iconR, palette.iconG, palette.iconB);
-  const u16 button_bg = RGB565FromU8(
-      palette.btnFillTopR, palette.btnFillTopG, palette.btnFillTopB);
-  const u16 text_color = palette.textFgColor;
-
+  namespace nl=nocturne_legacy;
+  const u16 box_bg=nl::rgb(nl::Ivory),box_border=nl::rgb(nl::Carmine);
+  const u16 slider_bg=nl::rgb(0xb9afb0),slider_fill=nl::rgb(nl::Carmine);
+  const u16 button_bg=nl::rgb(nl::Ink),text_color=nl::rgb(nl::Ink);
   char page_msg[48];
   snprintf(page_msg, sizeof(page_msg), "Pg %d / %d", target_page + 1, page_count);
 
@@ -205,6 +194,7 @@ void GoToPageDialog::Draw() {
                (u16)(layout.go_x + layout.go_w),
                (u16)(layout.go_y + layout.go_h), box_border);
 
+  ts->SetTextColorOverride(nl::rgb(nl::Ivory));
   ts->SetPen((u16)(layout.cancel_x + 14), (u16)(layout.cancel_y + 16));
   ts->PrintString("cancel");
   ts->SetPen((u16)(layout.go_x + 24), (u16)(layout.go_y + 16));

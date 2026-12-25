@@ -29,6 +29,8 @@ int PrefsButtonIndexForAction(int action) {
     return PREFS_BUTTON_SEARCH;
   if (action == PREFS_ACTION_SCREENS_OFF)
     return PREFS_BUTTON_PRELOAD;
+  if (action == PREFS_ACTION_CONTROLS)
+    return PREFS_BUTTON_CONTROLS;
   return action >= 0 && action < PREFS_BUTTON_COUNT ? action : -1;
 }
 
@@ -51,6 +53,7 @@ static const int kGeneralExtraButtons[] = {
     PREFS_BUTTON_CONTROL_SCHEME,
     PREFS_ACTION_CONTROL_SCHEME_LANDSCAPE,
     PREFS_BUTTON_REOPEN_LAST_BOOK,
+    PREFS_BUTTON_CONTROLS,
 };
 
 // Global options continue on a fourth page so every page keeps rows tall enough

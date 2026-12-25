@@ -13,6 +13,7 @@
 
 #include "ui/button.h"
 #include "ui/button_text_layout.h"
+#include "visual/nocturne_legacy_ui.h"
 
 #include <3ds.h>
 #include <algorithm>
@@ -222,7 +223,9 @@ int Button::WrappedLineCount(int box_w) {
   return (int)lines.size();
 }
 
-void Button::Draw(u16 *screen, bool highlight) {
+void Button::Draw(u16 *screen,bool highlight){DrawInternal(screen,highlight,false);}
+void Button::DrawNocturne(u16 *screen,bool highlight){DrawInternal(screen,highlight,true);}
+void Button::DrawInternal(u16 *screen,bool highlight,bool noir) {
   if (!ts)
     return;
 
@@ -252,8 +255,14 @@ void Button::Draw(u16 *screen, bool highlight) {
   const int bw = (int)extent.x;
   const int bh = (int)extent.y;
 
-  UiButtonSkin_Draw(screen, stride, logicalWidth, logicalHeight, bx, by, bw, bh,
-                    state, hasIcon);
+  if(noir){
+    namespace nl=nocturne_legacy;
+    const int cut=std::min(5,std::min(bw/3,bh/2));
+    if(highlight)nl::slant(ts,bx+3,by+2,bw-3,bh-2,cut,nl::Crimson);
+    nl::slant(ts,bx,by,bw-2,bh-2,cut,highlight?nl::Ivory:nl::Panel);
+    nl::span(ts,bx+2,by+4,2,bh-9,highlight?nl::Carmine:nl::Crimson);
+    ts->SetTextColorOverride(nl::rgb(!enabled?nl::Muted:highlight?nl::Ink:nl::Ivory));
+  }else UiButtonSkin_Draw(screen,stride,logicalWidth,logicalHeight,bx,by,bw,bh,state,hasIcon);
 
   const bool wrap = wrap_;
   int line_height = ts->GetHeight();
@@ -311,11 +320,19 @@ void Button::Draw(u16 *screen, bool highlight) {
     }
   }
 
-  if (hasIcon) {
+  if(hasIcon&&noir){
+    namespace nl=nocturne_legacy;
+    int x=bx+bw-13,y=by+bh/2,col=highlight?nl::Ink:nl::Ivory;
+    for(int i=0;i<5;i++){
+      int xx=resolvedIcon==UI_BUTTON_ICON_BACK||resolvedIcon==UI_BUTTON_ICON_PREV?x-i:x+i;
+      nl::span(ts,xx,y-4+i,1,1,col);nl::span(ts,xx,y+4-i,1,1,col);
+    }
+  }else if (hasIcon) {
     UiButtonSkin_DrawIcon(screen, stride, logicalWidth, logicalHeight, bx, by,
                           bw, bh, resolvedIcon, !enabled);
   }
 
+  if(noir)ts->ClearTextColorOverride();
   ts->SetPixelSize(saved_pixel_size);
   ts->SetScreen(save_screen);
   ts->SetStyle(save_style);

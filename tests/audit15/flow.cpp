@@ -6,7 +6,8 @@ namespace manga_online {
 const char* Folder(){return "manga-online:";}
 bool IsVirtual(const std::string &s){return s.compare(0,14,"manga-online:/")==0;}
 bool InitNetwork(){return false;}
-bool Prime15(const std::string&,const std::string&,const std::string&){return false;}
+void AttachShare(void*){}
+bool Prime15(const std::string&,const std::string&,std::string){return false;}
 std::string opened;
 void Prepare(const std::string&,const std::string&u,const std::vector<std::string>&){opened=u;}
 }

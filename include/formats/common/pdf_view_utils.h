@@ -43,6 +43,11 @@ inline float MangaZoomForIndex(int index){
  return index==4 ? 2.25f : ZoomForIndex(index);
 }
 
+// Sampling is independent of the visible zoom and viewport.
+inline int MangaSampleIndex(int visible, bool wide) {
+  return wide && visible < 4 ? 4 : visible;
+}
+
 PreviewLayout ComputePreviewLayout(float page_width, float page_height,
                                    int preview_width, int preview_height);
 PreviewLayout ComputePreviewLayoutInBounds(float page_width, float page_height,

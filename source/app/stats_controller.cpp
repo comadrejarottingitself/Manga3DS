@@ -25,6 +25,7 @@
 #include "shared/path_constants.h"
 #include "shared/text_unicode_utils.h"
 #include "ui/text.h"
+#include "visual/nocturne_legacy_ui.h"
 
 namespace {
 
@@ -262,7 +263,8 @@ void StatsController::Draw() {
   // Top screen: global figures.
   ts->SetScreen(ts->screenleft);
   ts->ClearScreen();
-  ts->SetPen(kX, y);
+  nocturne_legacy::field(ts,true,30);
+  ts->SetPen(kX,y);
   ts->PrintString("reading statistics");
   y += kPitch + 6;
 
@@ -323,7 +325,7 @@ void StatsController::Draw() {
   // Bottom screen: the current or selected book.
   ts->SetScreen(ts->screenright);
   ts->ClearScreen();
-  app_.DrawBottomGradientBackground();
+  nocturne_legacy::field(ts);
   Book *book = ShownBook();
   y = 24;
   std::string key;
@@ -388,10 +390,11 @@ void StatsController::Draw() {
 
     finished_button_.Label(st && st->finished ? "mark as unread  (X)"
                                               : "mark as finished  (X)");
-    finished_button_.Draw(false);
+    finished_button_.DrawNocturne(ts->screenright,false);
   }
-  back_button_.Draw(false);
+  back_button_.DrawNocturne(ts->screenright,false);
 
+  nocturne_legacy::end(ts);
   ts->margin.bottom = bottom;
   ts->SetAutoWrapEnabled(wrap);
   ts->SetPixelSize(size);

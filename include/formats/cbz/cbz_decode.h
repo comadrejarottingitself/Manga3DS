@@ -24,14 +24,15 @@ void ComputeCbzDecodeTarget(int src_width, int src_height, int zoom_index,
                             int *out_width, int *out_height);
 bool DecodeCbzPageImage(const std::vector<unsigned char> &bytes,
                         int max_zoom_index, int target_width,
-                        int target_height, CbzDecodedPage *out);
+                        int target_height, CbzDecodedPage *out, bool online_page = false);
 // The reader owns one context; cover/worker callers retain the temporary API.
 // Each decode clears its store before the borrowed entry bytes can expire.
 bool DecodeCbzPageImageWithContext(const std::vector<unsigned char> &bytes,
                                   int max_zoom_index, int target_width,
                                   int target_height, CbzDecodedPage *out,
                                   fz_context **context,
-                                  const raster_image::Rgb8Sink *sink = NULL);
+                                  const raster_image::Rgb8Sink *sink = NULL,
+                                  bool online_page = false);
 void ResetCbzDecodeContext(fz_context **context);
 bool ScaleCbzBitmap(const CbzBitmap &src, int dst_width, int dst_height,
                     bool high_quality, CbzBitmap *out);

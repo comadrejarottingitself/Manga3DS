@@ -1,4 +1,4 @@
-3dslibris QuickStart
+Manga3DS QuickStart
 
 Welcome. This document gives you a practical overview of controls,
 navigation, and format-specific features.
@@ -9,7 +9,7 @@ navigation, and format-specific features.
 
 The normal user book folder is:
 
-  sdmc:/3ds/3dslibris/book/
+  sdmc:/3ds/manga3ds/book/
 
 Copy supported ebook files there before or after first launch.
 
@@ -28,7 +28,7 @@ Supported extensions:
 Notes:
 - `.3dsx` installs read books from the SD path above.
 - `.cia` installs also support bundled books in
-  `romfs:/3ds/3dslibris/book`, but your own books should normally still go in
+  `the books bundled with the CIA/3DSX`, but your own books should normally still go in
   the SD folder.
 
 ------------------------------------------------------------
@@ -46,9 +46,9 @@ Notes:
 - Touch: select/open books and use UI buttons
 
 Tip:
-- 3dslibris scans both:
-  - sdmc:/3ds/3dslibris/book
-  - romfs:/3ds/3dslibris/book (CIA bundled books)
+- Manga3DS scans both:
+  - sdmc:/3ds/manga3ds/book
+  - the books bundled with the CIA/3DSX (CIA bundled books)
 
 ------------------------------------------------------------
 2) Reading controls (general)
@@ -95,7 +95,7 @@ Other:
   in GENERAL settings.
 
 Bookmark persistence:
-- Bookmarks are saved in `sdmc:/3ds/3dslibris/3dslibris.xml`.
+- Bookmarks are saved in `the Manga3DS reading preferences file`.
 
 ------------------------------------------------------------
 4) Fixed layout controls (PDF / XPS / OXPS / CBZ)
@@ -215,11 +215,11 @@ MOBI notes:
 - Runtime UI assets and fonts can be replaced from SD paths
 
 Font folders:
-- sdmc:/3ds/3dslibris/font
-- romfs:/3ds/3dslibris/font (bundled fallback)
+- sdmc:/3ds/manga3ds/font
+- the bundled font directory (bundled fallback)
 
 ------------------------------------------------------------
-9) 3dslibris vs legacy dslibris (highlights)
+9) Supported features and formats
 ------------------------------------------------------------
 
 - Nintendo 3DS native dual-screen UX
@@ -234,12 +234,12 @@ Font folders:
 ------------------------------------------------------------
 
 No books found:
-- Put files in sdmc:/3ds/3dslibris/book
-- Or use CIA bundled books in romfs:/3ds/3dslibris/book
+- Put files in sdmc:/3ds/manga3ds/book
+- Or use CIA bundled books in the books bundled with the CIA/3DSX
 - Supported extensions: .epub .fb2 .txt .rtf .odt .mobi .pdf .xps .oxps .cbz
 
 Styles missing:
-- Try a different font in sdmc:/3ds/3dslibris/font
+- Try a different font in sdmc:/3ds/manga3ds/font
 - Re-open the book after changing fonts
 
 Enjoy reading.

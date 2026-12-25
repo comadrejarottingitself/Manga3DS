@@ -30,6 +30,7 @@
 #include "shared/debug_log.h"
 #include "ui/screen_layout_constants.h"
 #include "ui/text.h"
+#include "visual/nocturne_legacy_ui.h"
 
 namespace {
 
@@ -914,7 +915,7 @@ void App::RunBookInfoFrame(const FrameInput &input)
 
   ts->SetScreen(ts->screenright);
   ts->ClearScreen();
-  DrawBottomGradientBackground();
+  nocturne_legacy::field(ts.get(),true,25);
 
   const int saved_style = ts->GetStyle();
   ts->SetStyle(TEXT_STYLE_BROWSER);
@@ -981,11 +982,12 @@ void App::RunBookInfoFrame(const FrameInput &input)
            (int)nav_.book_info_page + 1, kBookInfoPageCount);
   ts->PrintString(pager);
 
-  buttonback.Draw(false);
+  buttonback.DrawNocturne(ts->screenright,false);
   if (nav_.book_info_page > 0)
-    buttonprev.Draw(false);
+    buttonprev.DrawNocturne(ts->screenright,false);
   if (nav_.book_info_page + 1 < kBookInfoPageCount)
-    buttonnext.Draw(false);
+    buttonnext.DrawNocturne(ts->screenright,false);
 
+  nocturne_legacy::end(ts.get());
   ts->SetStyle(saved_style);
 }

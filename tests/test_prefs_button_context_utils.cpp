@@ -223,10 +223,10 @@ int main() {
     test::ExpectTrue("control schemes are global options",
                      HasButton(page, PREFS_BUTTON_CONTROL_SCHEME) &&
                      HasButton(page, PREFS_ACTION_CONTROL_SCHEME_LANDSCAPE));
-    // Five rows keep the roomy pitch; no global page lists more than eight.
+    // Six rows keep the roomy pitch; no global page lists more than eight.
     test::ExpectEq("global options page row count",
-                   settings::PrefsPageButtonCount(page), 5);
-    test::ExpectEq("five rows use the roomy pitch",
+                   settings::PrefsPageButtonCount(page), 6);
+    test::ExpectEq("six rows use the roomy pitch",
                    settings::PrefsRowPitch(settings::PrefsPageButtonCount(page)), 38);
     page.page = 3;
     test::ExpectTrue("Circle Pad remains a global option",

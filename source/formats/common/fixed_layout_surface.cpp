@@ -4,6 +4,8 @@
 
 #include <algorithm>
 #include <cstring>
+#include <memory>
+#include <new>
 
 namespace fixed_layout_blit_utils {
 
@@ -98,10 +100,20 @@ static void BlitSurfaceScaledCrop(u16 *screen, int stride, int logical_width, in
     int x0, x1;
     int t;
   };
-  // Only visible columns are retained, even when a zoomed page is very wide.
-  std::vector<ColumnSample> columns((size_t)(col1 - col0));
+  const int span=col1-col0;
+  // R09-OPT-FINAL: the spans used by Book View and Dual Screen fit in fixed
+  // stack buffers, so panning/zooming does not allocate on every frame. Wider
+  // single-screen views keep the heap fallback.
+  constexpr int kStackSpan = 320;
+  ColumnSample stack_columns[kStackSpan];
+  std::vector<ColumnSample> heap_columns;
+  ColumnSample *columns = stack_columns;
+  if (span > kStackSpan) {
+    heap_columns.resize((size_t)span);
+    columns = heap_columns.data();
+  }
   for (int col = col0; col < col1; col++) {
-    ColumnSample &sample = columns[(size_t)(col - col0)];
+    ColumnSample &sample = columns[col - col0];
     if (!high_quality_filter) {
       sample.x0 = crop_x + ((col * crop_width) / draw_width);
       continue;
@@ -115,13 +127,45 @@ static void BlitSurfaceScaledCrop(u16 *screen, int stride, int logical_width, in
     sample.t = (int)((clamped_x - (float)sample.x0) * 256.0f + 0.5f);
   }
 
+  // Filter the enlarged axis last. Keep Q8 intermediate channels without
+  // rounding: the final RGB565 result is identical to the four-tap kernel.
+  struct Partial { u16 r,g,b; };
+  const auto mix=[](u16 a,u16 b,int t)->Partial{
+    int r,g,b0,R,G,B;
+    UnpackRgb565(a,&r,&g,&b0);UnpackRgb565(b,&R,&G,&B);
+    return {(u16)(r*256+(R-r)*t),(u16)(g*256+(G-g)*t),(u16)(b0*256+(B-b0)*t)};
+  };
+  const auto finish=[](const Partial &a,const Partial &b,int t)->u16{
+    const int r=a.r*256+(b.r-a.r)*t+32768;
+    const int g=a.g*256+(b.g-a.g)*t+32768;
+    const int v=a.b*256+(b.b-a.b)*t+32768;
+    return (u16)(((r>>19)<<11)|((g>>18)<<5)|(v>>19));
+  };
+  const bool eligible=!Rgb && Turn==0 && high_quality_filter && span<=800;
+  const bool vertical=eligible && crop_height<draw_height &&
+      (long long)crop_height*draw_width<=(long long)crop_width*draw_height;
+  const bool horizontal=eligible && !vertical && crop_width<draw_width && crop_width<=span;
+  // At most 9600 bytes. The general kernel remains available under pressure.
+  Partial stack_tmp[2 * kStackSpan];
+  std::unique_ptr<Partial[]> heap_tmp;
+  Partial *tmp = nullptr;
+  if (vertical || horizontal) {
+    const int need = vertical ? 2 * span : crop_width;
+    if (need <= 2 * kStackSpan) {
+      tmp = stack_tmp;
+    } else {
+      heap_tmp.reset(new(std::nothrow) Partial[need]);
+      tmp = heap_tmp.get();
+    }
+  }
+  int cached[2]={-1,-1};
   for (int row = row0; row < row1; row++) {
     const int dy = y + row;
     if (!high_quality_filter) {
       const int src_y = crop_y + ((row * crop_height) / draw_height);
       for (int col = col0; col < col1; col++) {
         screen[(size_t)dy * (size_t)stride + (size_t)(x + col)] =
-            ReadPixel<Rgb,Turn>(pixels, rgb, src_width, src_height, columns[(size_t)(col - col0)].x0, src_y);
+            ReadPixel<Rgb,Turn>(pixels, rgb, src_width, src_height, columns[col - col0].x0, src_y);
       }
       continue;
     }
@@ -132,9 +176,38 @@ static void BlitSurfaceScaledCrop(u16 *screen, int stride, int logical_width, in
     const int y0 = (int)clamped_y;
     const int y1 = std::min(crop_y + crop_height - 1, y0 + 1);
     const int ty = (int)((clamped_y - (float)y0) * 256.0f + 0.5f);
+    if(tmp && vertical){
+      const auto horizontalRow=[&](int sy)->Partial*{
+        const int slot=sy&1;
+        Partial *out=tmp+slot*span;
+        if(cached[slot]!=sy){
+          const u16 *line=pixels+(size_t)sy*src_width;
+          for(int i=0;i<span;++i){
+            const auto &c=columns[i];out[i]=mix(line[c.x0],line[c.x1],c.t);
+          }
+          cached[slot]=sy;
+        }
+        return out;
+      };
+      const auto *a=horizontalRow(y0);
+      const auto *b=horizontalRow(y1);
+      u16 *dst=screen+(size_t)dy*stride+(x+col0);
+      for(int i=0;i<span;++i)dst[i]=finish(a[i],b[i],ty);
+      continue;
+    }
+    if(tmp && horizontal){
+      const u16 *a=pixels+(size_t)y0*src_width+crop_x;
+      const u16 *b=pixels+(size_t)y1*src_width+crop_x;
+      for(int i=0;i<crop_width;++i)tmp[i]=mix(a[i],b[i],ty);
+      u16 *dst=screen+(size_t)dy*stride+(x+col0);
+      for(int i=0;i<span;++i){
+        const auto &c=columns[i];dst[i]=finish(tmp[c.x0-crop_x],tmp[c.x1-crop_x],c.t);
+      }
+      continue;
+    }
     for (int col = col0; col < col1; col++) {
       const int dx = x + col;
-      const ColumnSample &sample = columns[(size_t)(col - col0)];
+      const ColumnSample &sample = columns[col - col0];
       const int x0 = sample.x0;
       const int x1 = sample.x1;
       const int tx = sample.t;

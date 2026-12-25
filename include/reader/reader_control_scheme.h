@@ -23,6 +23,7 @@ enum LogicalButton : uint8_t {
   LB_A, LB_B, LB_X, LB_Y, LB_L, LB_R, LB_ZL, LB_ZR,
   LB_DUP, LB_DDOWN, LB_DLEFT, LB_DRIGHT,
   LB_CUP, LB_CDOWN, LB_CLEFT, LB_CRIGHT,
+  LB_CSTICK_UP, LB_CSTICK_DOWN, LB_CSTICK_LEFT, LB_CSTICK_RIGHT,
   LB_START, LB_SELECT,
   LB_COUNT
 };
@@ -218,6 +219,10 @@ inline uint32_t ResolveButtons(uint32_t lb, const KeyMap &key)
   if (lb & LBM(LB_CDOWN)) m |= key.down;
   if (lb & LBM(LB_CLEFT)) m |= key.left;
   if (lb & LBM(LB_CRIGHT)) m |= key.right;
+  if (lb & LBM(LB_CSTICK_UP)) m |= key.cstick_up;
+  if (lb & LBM(LB_CSTICK_DOWN)) m |= key.cstick_down;
+  if (lb & LBM(LB_CSTICK_LEFT)) m |= key.cstick_left;
+  if (lb & LBM(LB_CSTICK_RIGHT)) m |= key.cstick_right;
   if (lb & LBM(LB_START)) m |= key.start;
   if (lb & LBM(LB_SELECT)) m |= key.select;
   return m;
@@ -248,6 +253,11 @@ inline ReaderControls BuildReaderControls(ControlScheme scheme, bool landscape,
   c.zoom_out = r(RA_ZOOM_OUT);
   c.back_to_library = r(RA_BACK_TO_LIBRARY);
   c.open_settings = r(RA_OPEN_SETTINGS);
+  // R09B-BOOKVIEW: X is the default reading-mode control in the fixed-layout
+  // reader (CBZ/PDF manga). It was unused there. The text reader checks
+  // color_cycle before reading_mode, so X still cycles colors in reflow books;
+  // Ajustes -> Controles can reassign this action at any time.
+  c.reading_mode = r(RA_COLOR_CYCLE);
   c.focus_hold = r(RA_FOCUS_HOLD);
   c.link_activate = r(RA_LINK_ACTIVATE);
   c.link_exit = r(RA_LINK_EXIT);
