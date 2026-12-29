@@ -148,6 +148,21 @@ int halt(Text *presenter, const char *msg, int vblanks) {
   return halt(presenter, vblanks);
 }
 
+// The online library migration runs inside MangaBoot. Set up its actual
+// selected SD root before that first read/write; on fresh CIA installations the
+// directories are not present. Never create an alternate root or move files.
+static void InitializeSdDirectories() {
+  mkdir("sdmc:/3ds", 0777);
+  mkdir("sdmc:/config", 0777);
+  mkdir(paths::GetSdmcBase().c_str(), 0777);
+  mkdir(paths::GetBookDir().c_str(), 0777);
+  mkdir(paths::GetFontDir().c_str(), 0777);
+  mkdir(paths::GetResourceDir().c_str(), 0777);
+  mkdir(paths::GetCacheBaseDir().c_str(), 0777);
+  mkdir(paths::GetCoverCacheDir().c_str(), 0777);
+
+}
+
 int main(int argc, char **argv) {
   boot_trace::Boot("main entry");
   // Initialize 3DS services
@@ -170,8 +185,13 @@ int main(int argc, char **argv) {
     // demanding tasks. Disabled to test.
   }
 
+  boot_trace::Boot("before sd directories");
+  InitializeSdDirectories();
+  boot_trace::Boot("after sd directories");
   extern void MangaBoot(bool);
+  boot_trace::Boot("before manga boot");
   MangaBoot(is_new_3ds);
+  boot_trace::Boot("after manga boot");
   audit19::sessionInit(is_new_3ds);
 
   boot_trace::Boot("before romfsInit");
@@ -183,15 +203,6 @@ int main(int argc, char **argv) {
   if (!romfs_ready)
     printf("[WARN] romfsInit failed; built-in CIA assets are unavailable.\n");
 
-  // Create book directory if it doesn't exist
-  mkdir("sdmc:/3ds", 0777);
-  mkdir("sdmc:/config", 0777);
-  mkdir(paths::GetSdmcBase().c_str(), 0777);
-  mkdir(paths::GetBookDir().c_str(), 0777);
-  mkdir(paths::GetFontDir().c_str(), 0777);
-  mkdir(paths::GetResourceDir().c_str(), 0777);
-  mkdir(paths::GetCacheBaseDir().c_str(), 0777);
-  mkdir(paths::GetCoverCacheDir().c_str(), 0777);
 
   // Run the app, which takes over the main loop until exit.
   boot_trace::Boot("before app initialization");

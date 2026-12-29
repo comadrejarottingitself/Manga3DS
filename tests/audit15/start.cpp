@@ -10,6 +10,12 @@ std::atomic<int> calls{0};
 bool Read(const CbzPageEntry &entry,std::vector<unsigned char>*,size_t,const std::atomic<bool>*,Connection*){
  assert(entry.path==(calls==0?"page8":"page9"));++calls;return true;
 }
+bool ReadShared(const CbzPageEntry &entry,SharedBytes *out,size_t cap,const std::atomic<bool> *cancel,Connection *c){
+ if(!out)return false;out->reset();std::vector<unsigned char> data;
+ if(!Read(entry,&data,cap,cancel,c))return false;
+ *out=std::make_shared<const std::vector<unsigned char>>(std::move(data));return true;
+}
+
 }
 int main(){
  Book::CbzState s;

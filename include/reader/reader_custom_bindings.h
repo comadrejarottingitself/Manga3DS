@@ -260,10 +260,10 @@ PhysKey PhysKeyFromMask(uint32_t mask, const KeyMapT &km) {
   return matched;
 }
 
-// Label of an action. lang: 0 = Spanish, 1 = English, 2 = Russian.
+// Label of an action. lang: 0 = Spanish, 1 = English, 2 = Russian, 3 = French, 4 = Brazilian Portuguese, 5 = Italian.
 // bool still converts to 0/1, so existing callers and tests remain valid.
 const char *ActionLabel(CustomReaderAction action, int lang);
-// Short name of a physical key. lang: 0 = Spanish, 1 = English, 2 = Russian.
+// Short name of a physical key. lang: 0 = Spanish, 1 = English, 2 = Russian, 3 = French, 4 = Brazilian Portuguese, 5 = Italian.
 const char *PhysKeyName(PhysKey key, int lang);
 
 // Find another action already bound to `key` within `bindings`, or COUNT if

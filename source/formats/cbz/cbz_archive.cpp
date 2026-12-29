@@ -5,7 +5,7 @@
 #include "formats/common/zip_read_utils.h"
 #include "formats/common/xml_parse_utils.h"
 #include "minizip/unzip.h"
-#include "shared/zip_buffered_open.h"
+#include "shared/zip_cbz_window.h"
 #include "shared/string_utils.h"
 
 #include <algorithm>
@@ -16,7 +16,7 @@
 
 namespace {
 
-static char g_last_cbz_archive_error[192] = "";
+static thread_local char g_last_cbz_archive_error[192] = "";
 
 void SetLastCbzArchiveError(const char *message) {
   if (!message)
@@ -28,7 +28,7 @@ void SetLastCbzArchiveError(const char *message) {
 
 struct ScopedZipArchive {
   explicit ScopedZipArchive(const std::string &path)
-      : uf(zip_buffered_open::Open(path.c_str())) {}
+      : uf(zip_cbz_window::Open(path.c_str())) {}
 
   ~ScopedZipArchive() {
     if (uf)
@@ -83,6 +83,12 @@ std::string NormalizeCbzEntryName(const std::string &name) {
 
 bool IsSupportedCbzImagePath(const std::string &path) {
   const char *name = path.c_str();
+#if defined(M3_COVER_CODECS)
+  // Downloaded chapters already store validated WebP bodies with this
+  // extension, and the same build includes DecodeWebpPage. Index them too.
+  if (HasExtCI(name, ".webp"))
+    return true;
+#endif
 
   return HasExtCI(name, ".jpg") ||
          HasExtCI(name, ".jpeg") ||
@@ -286,7 +292,7 @@ bool CbzArchiveReader::Index(const std::string &archive_path,
 #ifdef MANGA3DS_ONLINE
   if(manga_online::IsVirtual(archive_path)) return manga_online::Index(archive_path,entries);
 #endif
-  archive_ = zip_buffered_open::Open(archive_path.c_str());
+  archive_ = zip_cbz_window::Open(archive_path.c_str());
   if (!archive_) {
     SetLastCbzArchiveError("unable to open CBZ archive");
     return false;
@@ -375,7 +381,7 @@ bool CbzArchiveReader::Read(const std::string &archive_path,
     Close();
   if (!archive_) {
     fixed_perf::Timer perf_open(&entry, -1, -1, "cbz.zip_open");
-    archive_ = zip_buffered_open::Open(archive_path.c_str());
+    archive_ = zip_cbz_window::Open(archive_path.c_str());
     perf_open.End(archive_ ? 1 : 0);
     if (!archive_) {
       SetLastCbzArchiveError("unable to reopen CBZ archive");

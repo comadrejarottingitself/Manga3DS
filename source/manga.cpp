@@ -23,12 +23,14 @@
 #include "shared/fast_cbz_writer.h"
 #include "shared/download_metrics.h"
 #include "shared/download_pipeline.h"
+#include "shared/download_queue_pool.h"
 #include "manga_parse.h"
 #include "manga_remanga.h"
 #include "manga_mangalib.h"
 #include "manga_translations.h"
 #include "manga_image_probe.h"
 #include "manga_online.h"
+#include "manga_updater.h"
 #include "manga_net_metrics.h"
 #include "manga_persist_writer.h"
 #include "formats/cbz/cbz_archive.h"
@@ -53,6 +55,7 @@
 #include "visual/icons.h"
 #include "visual/tutorial.h"
 #include "visual/animation.h"
+#include "visual/nocturne_exit_guard.h"
 #include "visual/nocturne_candidate_clipset_old.h"
 #include "visual/nocturne_original_art.h"
 #include "app/version.h"
@@ -85,7 +88,10 @@ void display(string title,const List&items,int index,string tip,string detail=""
  nvDialogBottom(bot,title,items,index,detail,top.ready());
  gfxFlushBuffers();gfxSwapBuffers();gspWaitForVBlank();
 }
-int pick(string title,const List&items,int&pos,string tip="",string detail="",u32 extra=0){
+static nocturne_exit::Guard nvExitGuard;
+static bool nvConfirmExit();
+static bool nvExitPressed(u32 k){return nvExitGuard.Accept(nvNow(),(hidKeysHeld()&KEY_START)!=0,(k&KEY_START)!=0);}
+int pick(string title,const List&items,int&pos,string tip="",string detail="",u32 extra=0,bool allowExit=true){
  if(items.empty())return -1;
  pos=min(max(0,pos),(int)items.size()-1);
  bool dirty=true;
@@ -96,7 +102,7 @@ int pick(string title,const List&items,int&pos,string tip="",string detail="",u3
   if(dirty)display(title,items,pos,tip,title=="Capitulos"?detail+"   /   "+items[pos]:detail);
   else gspWaitForVBlank();
   hidScanInput();u32 k=hidKeysDown(),r=hidKeysDownRepeat()|k;
-  if(k&KEY_START){stop=true;return -1;}
+  if(nvExitPressed(k)&&allowExit){if(nvConfirmExit()){stop=true;return -1;}dirty=true;continue;}
   if(k&KEY_B)return -1;
   if(k&KEY_A)return pos;
   if(k&extra)return -2;
@@ -108,6 +114,12 @@ int pick(string title,const List&items,int&pos,string tip="",string detail="",u3
   pos=max(0,min(pos,(int)items.size()-1));dirty=pos!=prev;if(dirty)nvStart(V4Fx::Focus);
  }
  stop=true;return -1;
+}
+// Default selection is Cancel. START alone can never confirm exit.
+static bool nvConfirmExit(){
+ int choice=0;
+ const int result=pick("Confirmar",{"Cancelar","Salir"},choice,"A  Elegir    B  Atras",tr("Salir de Manga3DS?"),0,false);
+ return result==1;
 }
 void notice(string msg){if(!stop&&!cancel){
  if(msg.find("Error")!=string::npos||msg.find("error")!=string::npos||msg.find("No se pudo")!=string::npos)nvStart(V4Fx::Error);
@@ -135,6 +147,7 @@ static string pendingKey05;
 static List pendingMark05;
 static string pageIndexPersisted05;
 static bool savePageIndex05Pure05(const string&,const string&,const List&,bool&);
+static bool samePageIndexOnDisk05(const string&,const string&,const List&);
 static void persistPollMain();
 static void persistDrainReturnMain();
 static void persistDrainAllMain(bool discardIndex);
@@ -145,6 +158,21 @@ static bool readAllText(const string&file,string&out){
  out.clear();FILE*f=fopen(file.c_str(),"rb");if(!f)return false;
  char buf[2048];size_t r;while((r=fread(buf,1,sizeof buf,f))>0)out.append(buf,r);
  const bool ok=!ferror(f);fclose(f);return ok;
+}
+// Compare a small expected record without allocating from untrusted SD
+// file length. EOF and successful close are required to skip a rewrite.
+static bool fileMatchesText(const string&file,const string&text){
+ FILE*f=fopen(file.c_str(),"rb");if(!f)return false;
+ char buf[512];size_t at=0;bool same=true;
+ while(at<text.size()){
+  const size_t want=min(sizeof buf,text.size()-at);
+  const size_t n=fread(buf,1,want,f);
+  if(n!=want||text.compare(at,n,buf,n)!=0){same=false;break;}
+  at+=n;
+ }
+ if(same&&(fgetc(f)!=EOF||ferror(f)))same=false;
+ if(fclose(f)!=0)same=false;
+ return same;
 }
 // Flush + fsync (3DS devoptab) + close result. A close error is a failure.
 static bool writeSyncedText(const string&file,const string&text){
@@ -223,7 +251,8 @@ static string serializeList15(const List &v){
  for(auto&s:v){text+=s;text+='\n';}
  return text;
 }
-List load(string name){
+List load(string name,bool *primaryComplete=nullptr){
+ if(primaryComplete)*primaryComplete=false;
  if(!pendingKey05.empty() && name==pendingKey05)return pendingMark05;
  auto cached=memo04.find(name);if(cached!=memo04.end())return cached->second;
  List v;FILE*f=fopen(path(name).c_str(),"r");const bool primary=f!=nullptr;if(!f)f=fopen(path(name+".old").c_str(),"r");if(!f)return v;
@@ -233,7 +262,7 @@ List load(string name){
   else if(series(s,base(s)) || ((starts(name,"resume")||starts(name,"index15"))&&starts(s,"https://")))v.push_back(s);
  }
  const bool complete=primary && feof(f) && !ferror(f);
- if(fclose(f)==0 && complete)memoPut04(name,v);
+ if(fclose(f)==0 && complete){if(primaryComplete)*primaryComplete=true;memoPut04(name,v);}
  return v;
 }
 bool save(string name,const List&v){
@@ -246,7 +275,7 @@ bool save(string name,const List&v){
 }
 // ---- R08E2 shared logical progress (work + chapter, newest wins) ----
 string filename(string parent,string chapter);
-string idof(string u);
+string idof(const string&u);
 static string pendingLogParent21,pendingLogChapter21;
 static int pendingLogPage21=0,pendingLogCount21=0;
 static vector<prog::Record> sharedProgCache;
@@ -329,13 +358,19 @@ static vector<string> workKeyCandidates(const string&u){
  vector<string> out;
  if(u.empty())return out;
  auto add=[&](const string&k){if(!k.empty()&&find(out.begin(),out.end(),k)==out.end())out.push_back(k);};
- const string canon=logicalWorkKey(u);
- add(canon);
+ // The old canonical lookup independently reparsed the same own URL and
+ // scanned the same live alternate registry. Resolve immutable facts once
+ // for this call; do not retain them across actions or library changes.
  const string own=workIdentityKey(u);
- add(own);
  const string alt=registeredAlternateFor(u);
- if(!alt.empty()&&suni::CompatiblePair(u,alt)){
-  const string other=workIdentityKey(alt);
+ const bool paired=!alt.empty()&&suni::CompatiblePair(u,alt);
+ const string other=paired?workIdentityKey(alt):string();
+ vector<string> single(1,own);
+ if(paired)single.push_back(other);
+ const string canon=prog::CanonicalKey(single);
+ add(canon);
+ add(own);
+ if(paired){
   add(other);
   add(prog::LegacyPairKey(canon,other));
   add(prog::LegacyPairKey(own,other));
@@ -552,13 +587,16 @@ static bool sharedRestorePending21=false,sharedRestoreConflict21=false;
 static prog::Record sharedRestoreRec21;
 static int logicalChapterIndex(const string&parent,const List&chapters,const char*logWhy="open"){
  loadSharedProgress();
- if(parent.empty()||chapters.empty())return -1;
- const string key=logicalWorkKey(parent);
+ if(parent.empty()||chapters.empty()||sharedProgCache.empty())return -1;
  const vector<string> keys=workKeyCandidates(parent);
  vector<const prog::Record*> recs;
  for(const auto&r:sharedProgCache)if(find(keys.begin(),keys.end(),r.workKey)!=keys.end())recs.push_back(&r);
+ // No record for this work means no chapter can be restored. Avoid parsing
+ // the whole fetched catalogue for a first read (or another work's history).
+ if(recs.empty())return -1;
+ const string &key=keys.front(); // canonical key is first by contract
  sort(recs.begin(),recs.end(),[](const prog::Record*a,const prog::Record*b){return a->stamp>b->stamp;});
- vector<chap::Key> known;for(const auto&ch:chapters)known.push_back(chap::Parse(ch));
+ vector<chap::Key> known;known.reserve(chapters.size());for(const auto&ch:chapters)known.push_back(chap::Parse(ch));
  for(const auto*rec:recs){
   int idx=chap::FindEquivalent(known,chap::Parse(rec->chapterUrl));
   if(idx>=0){
@@ -1006,8 +1044,12 @@ List fetchPages(Client &net,const string&chapter,const string&html,u64 deadline=
  }
  return pages(html,base(chapter));
 }
-string filename(string parent,string chapter){
+static unsigned filenameHash(const string&chapter){
  unsigned hash=2166136261u;for(unsigned char c:chapter)hash=(hash^c)*16777619u;
+ return hash;
+}
+string filename(string parent,string chapter){
+ const unsigned hash=filenameHash(chapter);
  char suffix[25];snprintf(suffix,sizeof suffix," %c-%08x.cbz",providerLog(providerOf(parent)),hash);
  string s=pretty(last(parent)).substr(0,42)+" - "+num(chapter).substr(0,15);
  for(char&c:s)if(!isalnum((unsigned char)c)&&c!='-'&&c!=' '&&c!='.')c='_';
@@ -1058,7 +1100,7 @@ struct DownloadResult{
  int retries=0;
  int newConns=0;
  int reusedConns=0;
- bool inFlight=1;
+ int inFlight=1;
  bool usedPipeline=false;
  bool usedCache=false;
  uint32_t seeks=0;
@@ -1274,7 +1316,7 @@ static bool verifyCompletedCbz(const string&tmp,int expectedPages,uint64_t expec
 //    and drained until accepted, then the queue is closed, the writer is joined,
 //    all expected pages are verified committed, and only then is the ZIP
 //    finalized, re-opened, verified and renamed. Nothing is silently dropped.
-static DownloadResult downloadChapterPipeline(Network&net,const string&chapter,const string&file,DownloadProgressInfo*mgr,const string&parent,bool allowCache=true){
+static DownloadResult downloadChapterPipeline(Network&net,const string&chapter,const string&file,DownloadProgressInfo*mgr,const string&parent,bool allowCache=true,download_pipeline::QueueMultiPool*queuePool=nullptr){
  DownloadResult res;
  const uint64_t chStart=dlNowMs();
  const char prov=providerLog(providerOf(chapter));
@@ -1362,7 +1404,9 @@ static DownloadResult downloadChapterPipeline(Network&net,const string&chapter,c
  }
  download_pipeline::OrderedPageQueue&queue=session.Queue();
 
- CURLM* multi=curl_multi_init();
+ download_pipeline::QueueMultiPool chapterPool;
+ auto& pool=queuePool?*queuePool:chapterPool;
+ CURLM* multi=pool.Acquire(cfg.maxInFlight);
  if(!multi){
   session.Abort();remove(tmp.c_str());
   res.transient=true;res.failStage="curl_init";
@@ -1370,8 +1414,6 @@ static DownloadResult downloadChapterPipeline(Network&net,const string&chapter,c
   logDownloadFailure(prov,chIdx,chTotal,"curl_init","curl_multi_init_failed",0,0,totalPages,0);
   return res;
  }
- curl_multi_setopt(multi,CURLMOPT_MAXCONNECTS,(long)cfg.maxInFlight+1L);
- curl_multi_setopt(multi,CURLMOPT_MAX_HOST_CONNECTIONS,(long)cfg.maxInFlight);
 
  struct Slot {
   CURL* h=nullptr;
@@ -1414,7 +1456,7 @@ static DownloadResult downloadChapterPipeline(Network&net,const string&chapter,c
  int usableHandles=0;
  for(const auto& s:slots)if(s.h)++usableHandles;
  if(usableHandles==0){
-  curl_multi_cleanup(multi);session.Abort();remove(tmp.c_str());
+  pool.Reset();session.Abort();remove(tmp.c_str());
   res.transient=true;res.failStage="curl_init";
   err=tr("No se pudo iniciar la red.");
   logDownloadFailure(prov,chIdx,chTotal,"curl_init","no_curl_handles",0,0,totalPages,0);
@@ -1470,13 +1512,11 @@ static DownloadResult downloadChapterPipeline(Network&net,const string&chapter,c
   session.Poll();
 
   // Launch available transfers respecting maxInFlight and memory bound.
-  const size_t ramQueued=queue.BufferedBytes();
   const size_t heldBytes=session.HeldBytes();
   for(auto& slot:slots){
    if(!slot.h||slot.busy)continue;
-   if(ramQueued+heldBytes>=cfg.maxBufferedBytes&&queue.ReadyCount()>0)break;
    const int nextPage=findNextPageToLaunch(now);
-   if(nextPage<0)break;
+   if(nextPage<0||!queue.CanLaunch(nextPage,heldBytes))break;
    slot.pageIndex=nextPage;
    slot.attempt=(int)attempts[(size_t)nextPage];
    slot.body.clear();
@@ -1485,9 +1525,18 @@ static DownloadResult downloadChapterPipeline(Network&net,const string&chapter,c
    launched[(size_t)nextPage]=1;
    curl_easy_setopt(slot.h,CURLOPT_URL,imgs[(size_t)nextPage].c_str());
    curl_easy_setopt(slot.h,CURLOPT_WRITEDATA,&slot.body);
-   curl_multi_add_handle(multi,slot.h);
+   const CURLMcode added=curl_multi_add_handle(multi,slot.h);
+   if(added!=CURLM_OK){
+    slot.busy=false;slot.pageIndex=-1;launched[(size_t)nextPage]=0;
+    ok=false;res.transient=true;res.failStage="curl_multi_add";
+    err=tr("No se pudo iniciar la red.");
+    logDownloadFailure(prov,chIdx,chTotal,"curl_multi_add",curl_multi_strerror(added),0,
+      session.CommittedPages(),totalPages,totalBytes);
+    break;
+   }
    ++activeCount;
   }
+  if(!ok)break;
 
   int running=0;
   const CURLMcode mc=curl_multi_perform(multi,&running);
@@ -1507,8 +1556,15 @@ static DownloadResult downloadChapterPipeline(Network&net,const string&chapter,c
    const CURLcode rc=msg->data.result;
    Slot* s=nullptr;
    for(auto& cand:slots)if(cand.h==eh){s=&cand;break;}
-   curl_multi_remove_handle(multi,eh);
-   if(!s)continue;
+   const bool ownsHandle=s&&s->busy&&s->pageIndex>=0&&s->pageIndex<totalPages;
+   const CURLMcode removed=ownsHandle?curl_multi_remove_handle(multi,eh):CURLM_BAD_EASY_HANDLE;
+   if(removed!=CURLM_OK){
+    ok=false;res.transient=true;res.failStage="curl_multi_remove";
+    err=tr("No se pudo iniciar la red.");
+    logDownloadFailure(prov,chIdx,chTotal,"curl_multi_remove",ownsHandle?curl_multi_strerror(removed):"unexpected_handle",0,
+      session.CommittedPages(),totalPages,totalBytes);
+    break;
+   }
    const int pg=s->pageIndex;
    const uint64_t doneMs=dlNowMs();
    const uint64_t wallMs=(doneMs>s->startedMs)?(doneMs-s->startedMs):0;
@@ -1551,7 +1607,8 @@ static DownloadResult downloadChapterPipeline(Network&net,const string&chapter,c
     }
     ok=false;
     res.cancelled=cancel||stop;
-    res.transient=!res.cancelled&&download_pipeline::IsTransientCurlError((int)rc);
+    res.transient=!res.cancelled&&(download_pipeline::IsTransientCurlError((int)rc)||
+      download_pipeline::IsTransientHttpStatus(status));
     if(!res.cancelled){
      res.failStage="http";res.failPage=pg;res.failErrno=(int)rc;
      if(rc!=CURLE_OK)err=tr("Red: ")+curl_easy_strerror(rc)+" ("+to_string((int)rc)+")";
@@ -1663,19 +1720,37 @@ static DownloadResult downloadChapterPipeline(Network&net,const string&chapter,c
     curl_multi_wait(multi,nullptr,0,30,&numfds);
     if(numfds==0)svcSleepThread(5000000LL);
    }else{
-    svcSleepThread(15000000LL);
+    // At least one handle exists, but do not spin when the writer is
+    // backpressured or an earlier page is waiting for its retry deadline.
+    const int eligible=findNextPageToLaunch(dlNowMs());
+    const bool memoryBlocked=eligible>=0&&!queue.CanLaunch(eligible,session.HeldBytes());
+    const int idleMs=download_pipeline::IdleLaunchDelayMs(usableHandles>0,memoryBlocked,eligible);
+    if(idleMs>0)svcSleepThread((s64)idleMs*1000000LL);
    }
   }
  }
 
- // Cleanup curl handles cleanly before waiting on writer.
+ // Remove every chapter-owned easy handle before releasing it. Only a
+ // completely successful, detached chapter may leave connections in a queue.
+ bool detached=true;
  for(auto& slot:slots){
-  if(slot.busy&&slot.h)curl_multi_remove_handle(multi,slot.h);
+  if(slot.h&&curl_multi_remove_handle(multi,slot.h)!=CURLM_OK)detached=false;
+ }
+ if(!detached){
+  ok=false;res.transient=true;res.failStage="curl_multi_cleanup";
+  err=tr("No se pudo iniciar la red.");
+  logDownloadFailure(prov,chIdx,chTotal,"curl_multi_cleanup","detach_failed",0,
+    session.CommittedPages(),totalPages,totalBytes);
+  // libcurl cleanup detaches associated easy handles; never leave an
+  // unhealthy multi in the queue, or destroy easy handles while attached.
+  pool.Reset();
+ }
+ for(auto& slot:slots){
   if(slot.h){curl_easy_cleanup(slot.h);slot.h=nullptr;}
   slot.busy=false;
   string().swap(slot.body);
  }
- curl_multi_cleanup(multi);
+ if(!ok||res.cancelled||!queuePool)pool.Reset();
 
  if(ok&&!res.cancelled){
   // Drain every held page into the queue, close it, join the writer thread,
@@ -1736,6 +1811,7 @@ static DownloadResult downloadChapterPipeline(Network&net,const string&chapter,c
 
  res.bytes=totalBytes;
  res.ok=ok&&!res.cancelled;
+ if(!res.ok)pool.Reset(); // includes verify/publish/cancel in final drain
  res.totalMs=dlNowMs()-chStart;
 
  if(audit19::logging23()){
@@ -1839,13 +1915,15 @@ DownloadResult downloadImpl(Client&net,const string&chapter,const string&file,Do
  res.bytes=total;
  return res;
 }
-static inline DownloadResult downloadImpl(Network&net,const string&chapter,const string&file,DownloadProgressInfo*mgr,const string&parent=""){
- DownloadResult r=downloadChapterPipeline(net,chapter,file,mgr,parent,true);
+static inline DownloadResult downloadImpl(Network&net,const string&chapter,const string&file,DownloadProgressInfo*mgr,const string&parent="",download_pipeline::QueueMultiPool*queuePool=nullptr){
+ DownloadResult r=downloadChapterPipeline(net,chapter,file,mgr,parent,true,queuePool);
+ if(queuePool&&!r.ok)queuePool->Reset(); // failures before pool acquisition too
  // If a cached page-URL index was stale (403/404/invalid image), retry once
  // with a fresh HTML fetch before treating the chapter as failed. Writer,
  // verification and publish failures are permanent and never retried.
  if(r.usedCache&&r.retryFreshUrls&&!r.ok&&!r.cancelled&&!r.transient&&!parent.empty()){
-  r=downloadChapterPipeline(net,chapter,file,mgr,parent,false);
+  r=downloadChapterPipeline(net,chapter,file,mgr,parent,false,queuePool);
+  if(queuePool&&!r.ok)queuePool->Reset();
  }
  if(!mgr)releaseDownloadWriterBuffer();
  return r;
@@ -1911,24 +1989,38 @@ static void initUnifiedLibrary(){
  }
  for(const auto&u:saved)in.saved.push_back(u);
  bool filesComplete=false;List files=local(&filesComplete);
+ // The download owner and chapter are fields of the same ref record.
+ // Keep a small, bounded startup-only lookup of successfully read primary
+ // refs for the later directory sweep; never suppress fallback recovery.
+ map<string,string> primaryRefs;
+ size_t primaryRefBytes=0;
  for(const auto&f:files){
-  string o=owner(f);string chapter;
-  if(starts(o,"https://")){
-   auto ref=load("ref"+idof(f));
-   if(ref.size()>1&&starts(ref[1],"https://"))chapter=ref[1];
-  }
+  const string key="ref"+idof(f);
+  bool primaryComplete=false;auto ref=load(key,&primaryComplete);
+  auto oldOwner=owners.find(f);
+  if(oldOwner==owners.end())oldOwner=owners.emplace(f,ref.empty()?f:ref.front()).first;
+  const string &o=oldOwner->second;
+  string chapter;
+  if(starts(o,"https://")&&ref.size()>1&&starts(ref[1],"https://"))chapter=ref[1];
   if(starts(o,"https://")){in.downloads.push_back(std::make_pair(f,o));in.downloadChapters.push_back(chapter);}
+  if(!ref.empty()&&starts(ref[0],"https://")&&primaryComplete){
+   const size_t cost=key.size()+ref[0].size()+96;
+   if(primaryRefBytes+cost<=65536&&primaryRefs.emplace(key,ref[0]).second)
+    primaryRefBytes+=cost;
+  }
  }
  // Legacy ref* files not listed in downloads/history still carry valid URLs.
  if(DIR*d=opendir(paths::GetSdmcBase().c_str())){
   while(auto e=readdir(d)){
    string name=e->d_name;
    if(name.size()<=3||name.compare(0,3,"ref")!=0||name.find('.')!=string::npos)continue;
-   auto ref=load(name);
-   if(!ref.empty()&&starts(ref[0],"https://"))in.refFiles.push_back(ref[0]);
+   const auto known=primaryRefs.find(name);
+   if(known!=primaryRefs.end())in.refFiles.push_back(known->second);
+   else {auto ref=load(name);if(!ref.empty()&&starts(ref[0],"https://"))in.refFiles.push_back(ref[0]);}
   }
   closedir(d);
  }
+ map<string,string>().swap(primaryRefs); // no extra startup lookup retained
  const bool ok=mig::LoadOrMigrate(fs,in,libraryUnified,libraryReport);
  libraryReady=ok;
  // A crash/write failure after unlink can leave stale D records. A complete
@@ -2025,6 +2117,10 @@ static bool savePageIndex05Pure05(const string &parent,const string &chapter,con
  if(parent.empty()||chapter.empty()||urls.empty()||urls.size()>(size_t)policy::kMaxPages)return false;
  if(parent.find_first_of("\r\n")!=string::npos||chapter.find_first_of("\r\n")!=string::npos)return false;
  for(const auto &u:urls)if(!starts(u,"https://")||u.size()>900||u.find_first_of("\r\n")!=string::npos)return false;
+ // The entire comparison (including freshness and all URLs) runs on the
+ // deferred writer, never on a reader-opening frame. A key-only RAM
+ // marker is insufficient after a source refresh changes its URL list.
+ if(samePageIndexOnDisk05(parent,chapter,urls))return true;
  const string file=path(pageIndexName05(parent,chapter)),tmp=file+".new";
  FILE*f=fopen(tmp.c_str(),"w");if(!f)return false;
  bool ok=fprintf(f,"%llu\n%d\n%s\n%s\n",(unsigned long long)time(nullptr),(int)urls.size(),parent.c_str(),chapter.c_str())>=0;
@@ -2063,10 +2159,8 @@ static bool loadPageIndex05(const string &parent,const string &chapter,List &url
  pageIndexPersisted05=parent+"\n"+chapter;
  return true;
 }
-// R08F2C: the prediction path never calls loadPageIndex05, so the RAM marker
-// stayed empty even when a fresh, identical index already existed on SD. Compare
-// before writing so the skip also works for prediction-sourced indexes without
-// ever skipping a needed or stale write.
+// Pure disk comparison: used on the deferred writer before rewriting a
+// reconstructible URL index. No access to main-thread marker or memo.
 static bool samePageIndexOnDisk05(const string &parent,const string &chapter,const List &urls){
  if(parent.empty()||chapter.empty()||urls.empty()||urls.size()>(size_t)policy::kMaxPages)return false;
  FILE*f=fopen(path(pageIndexName05(parent,chapter)).c_str(),"r");
@@ -2088,8 +2182,8 @@ static bool samePageIndexOnDisk05(const string &parent,const string &chapter,con
    }
   }
  }
- fclose(f);
- if(same)pageIndexPersisted05=parent+"\n"+chapter;
+ if(same&&(fgetc(f)!=EOF||ferror(f)))same=false;
+ if(fclose(f)!=0)same=false;
  return same;
 }
 int match12(const string &,const List &,const List &);
@@ -2147,6 +2241,10 @@ struct Session{
  u64 fetchedAt=0;
  string parent;
  List chapters;
+ // One session-only chapter index retained by moving a completed grid.
+ // Never delay opening a saved chapter to populate this optional cache.
+ string recentFullParent;
+ List recentFullIndex;
  bool direct=false,single=false,returnHome=false,switchProvider=false;
  string repairedFrom,repairedChapter;
  int pos=0;
@@ -2348,17 +2446,11 @@ struct Session{
    if(fromShared21||sharedMapped){restored21=Progress12{onlineName,requestedPage,pageCount};}
    audit19::eventf("saved_page",requestedPage,"saved=%d count=%d pages=%d",saved.page,saved.count,pageCount);
    const string idxKey=parent+"\n"+chapter;
-   bool deferIndex=false;
-   {
-    const bool needsSave=!urls.empty()&&(!indexReused||indexFromPrediction);
-    bool already=pageIndexPersisted05==idxKey;
-    const u64 idxStart=osGetTime();
-    if(needsSave&&!already)already=samePageIndexOnDisk05(parent,chapter,urls);
-    const u64 syncMs=osGetTime()-idxStart;
-    if(needsSave&&!already)deferIndex=true;
-    audit19::eventf("index_save",requestedPage,"ms=%llu skipped=%d pages=%d deferred=%d",
-      (unsigned long long)syncMs,(needsSave&&already)?1:(needsSave?0:-1),(int)urls.size(),deferIndex?1:0);
-   }
+   // Only the worker compares disk content. Never trust a chapter key
+   // alone to prove that freshly downloaded URLs still match its index.
+   const bool deferIndex=!urls.empty()&&(!indexReused||indexFromPrediction);
+   audit19::eventf("index_save",requestedPage,"ms=0 skipped=%d pages=%d deferred=%d",
+      -1,(int)urls.size(),deferIndex?1:0);
    file=onlineName;
    manga_online::Prepare(file,chapter,urls);
    // R08F-FINAL: persist the reconstructible URL index after Prepare/first
@@ -2424,6 +2516,10 @@ struct Session{
   }
   if(!manga_reader::options().returning)audit19::cancel("session_end");
   prediction17.reset();
+  if(!single&&!chapters.empty()&&chapters.size()<=1000){
+   size_t bytes=0;for(const auto& item:chapters)bytes+=item.size()+sizeof(string)+16;
+   if(bytes<=(deviceNew3DS?128u:64u)*1024u){recentFullParent=parent;recentFullIndex=move(chapters);}
+  }
   returnHome=single=direct=false;chapters.clear();return "";
  }
 };
@@ -2476,6 +2572,11 @@ int MangaTick15(){
 }
 void MangaBoot(bool modern){
  m3::deviceNew3DS=modern;
+ m3::nvMotionModern=modern;
+ const auto motion=m3::load("nocturneMotion");
+ if(motion.size()==1&&motion[0].size()==1&&motion[0][0]>='0'&&motion[0][0]<='3')
+  m3::nvMotionMode=motion[0][0]-'0';
+ nocturne_theme::Set(nocturne_theme::Parse(m3::load("nocturneTheme")));
  m3::nvBoot();
  m3::initUnifiedLibrary();
  manga_online::invalidateHook()=&m3::invalidateIndex05;
@@ -2492,13 +2593,12 @@ void MangaBoot(bool modern){
 std::string MangaMenuEx(bool transition){
  if(!transition)manga_online::DropPending();
  using namespace m3;
- loadSavedAlternates();
- reconcileProgressKeys();
+ loadSavedAlternates(); // already reconciles progress keys
  if(librarySavePending21)saveUnifiedLibrary();
  commit21();staged21.clear();
  auto &p=shown12();
  if(!p.file.empty() && p.page<0)session.lastPages.clear();
- if(p.page>=0){
+ if(p.page>=0&&legacyWebpResume().maySave(p.file,p.page,p.count)){
   const string key="page"+idof(p.file);
   // 4th field: monotonic save stamp. FAT32 may report mtime 0, and an old
   // shared marker must never beat a newer local bookmark.
@@ -2519,12 +2619,14 @@ std::string MangaMenuEx(bool transition){
    if(same||load(key)==mark)recordLogical(pendingLogParent21,pendingLogChapter21,pendingLogPage21,pendingLogCount21,"bookmark");
   }
  }
+ const string returnFile=p.file;
  p=Progress12();progressLabels.clear();
  adjacent15.clear();
  string target;target.swap(autoTarget15);
  if(target.empty()){
   if(transition)return "";
-  passage15()=Passage15();target=menu();
+  if(manga_reader::options().returning)nvExitGuard.BeginReturn(nvNow());
+  passage15()=Passage15();target=menu(returnFile);
   // R09C-BOOKVIEW: keep MangaMenuEx from touching book progress or binding a
   // empty target while the Browser loop hands off to custom controls.
   if(manga_reader::options().request_controls)return "";

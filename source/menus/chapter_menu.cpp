@@ -1,3 +1,4 @@
+#include "reader/manga_reader_copy.h"
 /*
     3dslibris - chapter_menu.cpp
     Adapted from dslibris for Nintendo 3DS.
@@ -472,7 +473,7 @@ void ChapterMenu::BuildEntries(Book *book, Text *text,
   entry_pages.clear();
   approx_page_cache.clear();
 
-  SetHeaderTitle(TocQualityLabel(book->GetTocQuality()));
+  SetHeaderTitle(m3::readercopy::Current(book->IsCbz(),TocQualityLabel(book->GetTocQuality())));
 
   const std::vector<ChapterEntry> &chapters = book->GetChapters();
   DBG_LOGF(status_reporter, "INDEX build fmt=%d tocq=%d entries=%u pages=%u",

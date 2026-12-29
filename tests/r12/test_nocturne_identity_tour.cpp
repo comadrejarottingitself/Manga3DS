@@ -16,5 +16,5 @@ int main(){
  for(int i=0;i<LessonCount;i++){State s(false,i);assert(update(s,key(Select),0)==Skip);assert(update(s,key(Start),0)==Exit);assert(update(s,key(B),0)==Back);assert(update(s,touch(250,225),0)==Advance);}
  // unsigned tick wrap and no forced lockout while activating a gesture
  State wrap(false,Download);update(wrap,key(Y,Y),0xffffff00u);update(wrap,key(0,Y),144u);assert(wrap.multi);assert(update(wrap,key(Select),145u)==Skip);
- printf("PASS: staged dialogue, all 7 optional lesson routes, D-pad/touch, L/R tabs, X search/favorite, mode previews, Y short/hold 400ms, multi mark/range/start, back/skip/next/exit and time-wrap\n");
+ printf("PASS: staged dialogue, all 8 optional lesson routes, D-pad/touch, L/R tabs, X search/favorite, mode previews, Y short/hold 400ms, multi mark/range/start, back/skip/next/exit and time-wrap\n");
 }

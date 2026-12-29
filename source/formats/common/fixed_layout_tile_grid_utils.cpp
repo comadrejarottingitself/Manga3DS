@@ -121,18 +121,19 @@ template <int Components> struct Rgb8Reader {
     return (uint16_t)((r >> 3 << 11) | (g >> 2 << 5) | (b >> 3));
   }
 };
-struct InkReader {
+template<int Components> struct InkReader {
   const raster_image::Rgb8View &s;
+  const unsigned char *last;
   const unsigned char *Row(int y) const {return s.samples+(size_t)y*s.stride;}
   uint16_t Pixel(const unsigned char *row,int x) const {
-    const unsigned char *p=row+x*s.components;
-    const int k=s.components<3?0:1;
+    const unsigned char *p=row+x*Components;
+    const int k=Components<3?0:1;
     const int g=p[k]>>2;
     const uint16_t c=(uint16_t)(((p[0]>>3)<<11)|(g<<5)|(p[2*k]>>3));
-    if(g<=1 || g>=62 || x==0 || x==s.width-1 || row==s.samples || row==Row(s.height-1))return c;
+    if(g<=1 || g>=62 || x==0 || x==s.width-1 || row==s.samples || row==last)return c;
     p+=k;
-    return manga_detail::pixel(c,g,p[-s.components]>>2,p[-s.stride]>>2,
-                               p[s.components]>>2,p[s.stride]>>2,s.ink);
+    return manga_detail::pixel(c,g,p[-Components]>>2,p[-s.stride]>>2,
+                               p[Components]>>2,p[s.stride]>>2,s.ink);
   }
 };
 template <typename Reader>
@@ -206,8 +207,16 @@ bool SwizzleRgb8Chunk(const Tile &t, const raster_image::Rgb8View &s,
                       size_t first, size_t count, uint16_t *out) {
   if (!s.Valid())
     return false;
-  if(s.ink && s.width<=2048 && (size_t)s.width*s.height<=2048u*2048u)
-    return Swizzle(t,InkReader{s},s.width,s.height,first,count,out);
+  if(s.ink && s.width<=2048 && (size_t)s.width*s.height<=2048u*2048u) {
+    const unsigned char *last=s.samples+(size_t)(s.height-1)*s.stride;
+    switch(s.components){
+      case 1:return Swizzle(t,InkReader<1>{s,last},s.width,s.height,first,count,out);
+      case 2:return Swizzle(t,InkReader<2>{s,last},s.width,s.height,first,count,out);
+      case 3:return Swizzle(t,InkReader<3>{s,last},s.width,s.height,first,count,out);
+      case 4:return Swizzle(t,InkReader<4>{s,last},s.width,s.height,first,count,out);
+    }
+    return false;
+  }
   switch (s.components) {
   case 1:
     return Swizzle(t, Rgb8Reader<1>{s.samples, s.stride}, s.width, s.height,

@@ -59,10 +59,13 @@ static int pick(string title,const List&items,int&pos,string tip){
 static int nvTourPage(Lang lang,bool greeting,int step=0,bool required=false){
  assert(required);ITour::State s(greeting,step,required);Canvas t(GFX_TOP),b(GFX_BOTTOM);
  if(greeting){nvTutorialDraw(t,b,lang,s,800);capture(out,tag+"_02_prologue");s.stage=1;s.pageAt=0;nvTutorialDraw(t,b,lang,s,2500);capture(out,tag+"_03_welcome");return 1;}
- nvTutorialDraw(t,b,lang,s,1200);capture(out,tag+"_lesson_"+to_string(step));return 1;
+ nvTutorialDraw(t,b,lang,s,1200);capture(out,tag+"_lesson_"+to_string(step));
+ if(step==ITour::ReadModes){for(int mode=0;mode<4;mode++){s.focus=mode;nvTutorialDraw(t,b,lang,s,2400);capture(out,tag+"_mode_"+to_string(mode));}}
+ if(lang==Lang::It&&step==ITour::Download){s.multi=true;nvTutorialDraw(t,b,lang,s,2200);capture(out,tag+"_lesson_multi");}
+ return 1;
 }
 #include "manga_onboarding_flow.inc"
 }
 int main(int argc,char**argv){using namespace m3;assert(argc==2);out=argv[1];top.fill(0xa5);bottom.fill(0xa5);bottomConsole=false;
- for(int l=0;l<3;l++){disk.clear();languageReady=contentReady=localeReady=stop=false;uiLang=Lang::Es;contentLanguage=Lang::En;wantedUi=l;wantedContent=l;tag=l==0?"es":l==1?"en":"ru";initLocale();assert(localeReady&&load("nocturneTutorial")==List({"2","complete"}));}
- puts("PASS actual startup flow with native selector/prologue/content captures in ES/EN/RU (mandatory all lessons, no online calls)");}
+ for(int l=0;l<6;l++){disk.clear();languageReady=contentReady=localeReady=stop=false;uiLang=Lang::Es;contentLanguage=Lang::En;wantedUi=l;wantedContent=l%3;tag=locale::Code(locale::AvailableUiLanguages()[l]);initLocale();assert(localeReady&&load("nocturneTutorial")==List({"2","complete"}));}
+ puts("PASS actual startup flow with native selector/prologue/content captures in ES/EN/RU/FR/PT-BR/IT (mandatory all lessons, no online calls)");}

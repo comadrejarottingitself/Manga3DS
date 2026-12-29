@@ -29,7 +29,7 @@ inline uint64_t NowUs(){return (uint64_t)svcGetSystemTick()/268u;}
 inline uint64_t NowUs(){return (uint64_t)std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();}
 #endif
 struct Service {
- u32 *mem = nullptr; bool ready = false; LightLock lock,logLock,shareLock;
+ u32 *mem = nullptr; bool ready = false; bool hooksInstalled = false; LightLock lock,logLock,shareLock;
  CURLSH *share = nullptr;
  std::atomic<uint64_t> lockCount{0},lockWaitTotalUs{0},lockWaitMaxUs{0};
  std::atomic<uint64_t> lockHoldTotalUs{0},lockHoldMaxUs{0},lockContended{0};
@@ -75,9 +75,42 @@ struct Guard {
 };
 std::string identity, referer;
 std::vector<std::string> pages;
-struct Cached { std::string url; std::string bytes; };
+// Prediction stores preserve the moved string allocation until the first
+// reader needs a vector. Conversion then happens outside the service lock.
+struct CacheBuffer {
+ SharedBytes vector;
+ std::shared_ptr<const std::string> string;
+ CacheBuffer() = default;
+ explicit CacheBuffer(std::string &&body):string(std::make_shared<const std::string>(std::move(body))){}
+ explicit CacheBuffer(SharedBytes body):vector(std::move(body)){}
+ size_t size() const { return vector?vector->size():string?string->size():0; }
+ size_t capacity() const { return vector?vector->capacity():string?string->capacity():0; }
+};
+struct Cached { std::string url; CacheBuffer bytes; };
 std::list<Cached> cache;
-size_t cacheBytes=0; unsigned generation=0;
+// A page evicted while a reader still owns it remains a cache-originated
+// allocation until its last reader releases it. Count it separately from
+// the resident LRU, including across chapter generations.
+struct RetiredPayload {
+ std::weak_ptr<const std::vector<unsigned char>> vector;
+ std::weak_ptr<const std::string> string;
+ size_t charge;
+};
+std::list<RetiredPayload> retiredPayloads;
+size_t RetiredBytesLocked(){
+ size_t live=0;
+ for(auto i=retiredPayloads.begin();i!=retiredPayloads.end();){
+  if(i->vector.expired()&&i->string.expired())i=retiredPayloads.erase(i);
+  else{live+=i->charge;++i;}
+ }
+ return live;
+}
+void RetirePayloadLocked(const CacheBuffer &bytes){
+ if(bytes.vector&&bytes.vector.use_count()>1)retiredPayloads.push_back(RetiredPayload{bytes.vector,{},bytes.capacity()});
+ else if(bytes.string&&bytes.string.use_count()>1)retiredPayloads.push_back(RetiredPayload{{},bytes.string,bytes.capacity()});
+}
+size_t cacheBytes=0;
+size_t reservedCacheBytes=0; unsigned generation=0;
 // Exact page URL identity, scoped to this Prepare generation. A fresh open
 // permits retry if the provider replaced the image. Bounded by pages.size().
 std::vector<unsigned char> rejectedDimensions;
@@ -103,6 +136,7 @@ struct Transfer19 {
  uint64_t started = 0;
  unsigned generation = 0;
  bool claimed = false;
+ bool retired = false;
 };
 std::list<Transfer19*> adopted19;
 std::set<uint32_t> transferSeen19;
@@ -141,7 +175,16 @@ uint32_t UrlHash(const std::string &url){
  return hash;
 }
 bool PageImageInfo(const unsigned char *d,size_t size,int &w,int &h){
- if(m3::isWebp(d,size))return m3::webpInfo(d,size,&w,&h);
+ // A successful HTTP transfer and a readable header do not establish that
+ // the page is complete. Reject truncated bodies before caching them; a
+ // same-chapter reopen otherwise reuses the same broken compressed bytes.
+ // Keep other existing stb-recognized image formats (e.g. GIF/BMP) unchanged.
+ if(!d||!size)return false;
+ const bool webp=m3::isWebp(d,size);
+ const bool jpg=size>=3&&d[0]==0xff&&d[1]==0xd8&&d[2]==0xff;
+ const bool png=size>=8&&d[0]==0x89&&!memcmp(d+1,"PNG\r\n\x1a\n",7);
+ if((jpg||png||webp)&&!m3::imageCompleteBytes(d,size))return false;
+ if(webp)return m3::webpInfo(d,size,&w,&h);
  int n=0;
  return stbi_info_from_memory(d,(int)size,&w,&h,&n)!=0;
 }
@@ -155,6 +198,17 @@ void SleepTick(){
  struct timespec ts={0,2000000};
  nanosleep(&ts,nullptr);
 #endif
+}
+// Preserve the normal 150ms retry backoff, but let a cancelled worker wake
+// promptly. Use a monotonic deadline rather than a count of short sleeps.
+bool WaitRetryBackoff(const std::atomic<bool> *cancelFlag){
+ if(!cancelFlag){svcSleepThread(150000000LL);return true;}
+ const uint64_t retryUntil=NowUs()+150000u;
+ while(!cancelFlag->load(std::memory_order_acquire)){
+  const uint64_t now=NowUs();if(now>=retryUntil)return !cancelFlag->load(std::memory_order_acquire);
+  svcSleepThread((s64)std::min<uint64_t>(retryUntil-now,10000u)*1000LL);
+ }
+ return false;
 }
 void DetachTransfer(Transfer19 *t){
  if(!t)return;
@@ -170,23 +224,47 @@ size_t ReceiveTransfer(char *ptr,size_t size,size_t n,void *opaque){
 }
 // Cache budget counts capacity, not only payload: capacity is the memory the
 // cache actually keeps alive across moves.
-bool StoreCacheLocked(const std::string &url,const std::vector<unsigned char> &bytes){
- if(bytes.size()>budget/2)return false;
- for(auto i=cache.begin();i!=cache.end();++i)if(i->url==url){cacheBytes-=i->bytes.capacity();cache.erase(i);break;}
- std::string copy(reinterpret_cast<const char*>(bytes.data()),bytes.size());
- const size_t charge=copy.capacity();
- while(!cache.empty()&&(cache.size()>=maxPages||cacheBytes+charge>budget)){cacheBytes-=cache.back().bytes.capacity();cache.pop_back();}
- cache.push_front(Cached{url,std::move(copy)});cacheBytes+=charge;
+// Keep R18 pre-eviction: remove exactly the inevitable entries before a
+// compact full-page allocation. Called under lock, no image allocation here.
+bool EvictForLocked(const std::string &url,size_t charge){
+ size_t pinned=0;
+ for(const auto &c:cache)if((c.bytes.vector&&c.bytes.vector.use_count()>1)||(c.bytes.string&&c.bytes.string.use_count()>1))pinned+=c.bytes.capacity();
+ // If even evicting every unpinned resident could not make room, leave
+ // the LRU intact and use ordinary non-cache ownership for this read.
+ if(RetiredBytesLocked()+reservedCacheBytes+pinned+charge>budget)return false;
+ for(auto i=cache.begin();i!=cache.end();++i)if(i->url==url){
+  RetirePayloadLocked(i->bytes);cacheBytes-=i->bytes.capacity();cache.erase(i);break;
+ }
+ while(!cache.empty()&&(cache.size()>=maxPages||cacheBytes+RetiredBytesLocked()+reservedCacheBytes+charge>budget)){
+  RetirePayloadLocked(cache.back().bytes);cacheBytes-=cache.back().bytes.capacity();cache.pop_back();
+ }
+ return cacheBytes+RetiredBytesLocked()+reservedCacheBytes+charge<=budget;
+}
+bool StoreCacheSharedLocked(const std::string &url,const SharedBytes &bytes){
+ if(!bytes||bytes->size()>budget/2||bytes->capacity()>budget/2)return false;
+ const size_t charge=bytes->capacity();
+ if(!EvictForLocked(url,charge))return false;
+ cache.push_front(Cached{url,CacheBuffer(bytes)});cacheBytes+=charge;
  return true;
 }
-// Takes ownership of bytes; no intermediate buffer copy.
-bool StoreCacheMoveLocked(const std::string &url,std::string &&bytes){
- if(bytes.size()>budget/2||bytes.capacity()>budget/2)return false;
- for(auto i=cache.begin();i!=cache.end();++i)if(i->url==url){cacheBytes-=i->bytes.capacity();cache.erase(i);break;}
- const size_t charge=bytes.capacity();
- while(!cache.empty()&&(cache.size()>=maxPages||cacheBytes+charge>budget)){cacheBytes-=cache.back().bytes.capacity();cache.pop_back();}
- cache.push_front(Cached{url,std::move(bytes)});
- cacheBytes+=charge;
+// Caller supplies the original policy charge separately when converting a
+// moved predictive string, so previously rejected oversized capacity stays rejected.
+bool StoreReceived(unsigned gen,const std::string &url,std::vector<unsigned char> &data,
+                   SharedBytes &payload,const std::atomic<bool> *cancelFlag,bool &stored,size_t &cachedTotal,int &cachedPages){
+ const size_t count=data.size();
+ bool compact=count<=budget/2 && data.capacity()!=count;
+ struct Reservation {size_t size=0;~Reservation(){if(size){Guard guard(&service().lock);reservedCacheBytes-=size;}}} reservation;
+ const auto current=[&](){return gen==generation&&!(cancelFlag&&cancelFlag->load(std::memory_order_acquire));};
+ if(compact){
+  {Guard guard(&service().lock);if(!current())return false;compact=EvictForLocked(url,count);if(compact){reservedCacheBytes+=count;reservation.size=count;}}
+ }
+ if(compact){
+  // Match R18's exact-sized cached copy, but do not allocate under the lock.
+  payload=std::make_shared<const std::vector<unsigned char>>(data.begin(),data.end());
+  std::vector<unsigned char>().swap(data);
+ }else payload=std::make_shared<const std::vector<unsigned char>>(std::move(data));
+ {Guard guard(&service().lock);reservedCacheBytes-=reservation.size;reservation.size=0;if(!current()){payload.reset();return false;}
+  stored=StoreCacheSharedLocked(url,payload);cachedTotal=cacheBytes;cachedPages=(int)cache.size();}
  return true;
 }
 bool AdoptHookImpl(AdoptedTransferSource &src){
@@ -226,21 +304,30 @@ bool WarmImpl(const std::string &chapter,const std::string &url){
  return false;
 }
 // Claimed transfers belong to the worker. Clean up other handles outside the cache lock.
-void DropImpl(){
- std::list<Transfer19*> retired;
- {
-  Guard guard(&service().lock);
-  for(auto it=adopted19.begin();it!=adopted19.end();){
-   auto current=it++;
-   if(!(*current)->claimed)retired.splice(retired.end(),adopted19,current);
-  }
+void RetireLocked(std::list<Transfer19*> &retired){
+ for(auto it=adopted19.begin();it!=adopted19.end();){
+  auto current=it++;
+  (*current)->retired=true;
+  if(!(*current)->claimed)retired.splice(retired.end(),adopted19,current);
  }
+}
+void ReleaseRetired(std::list<Transfer19*> &retired){
  for(auto t:retired){
   audit19::prediction("release_transfer",-1,UrlHash(t->url),"stale");
   DetachTransfer(t);delete t;
  }
 }
-void InstallHook(){ adoptHook()=&AdoptHookImpl;warmHook()=&WarmImpl;releaseHook()=&DropImpl; }
+void DropImpl(){
+ std::list<Transfer19*> retired;
+ {Guard guard(&service().lock);RetireLocked(retired);}
+ ReleaseRetired(retired);
+}
+// Caller holds service.lock. Publish once before any reader starts.
+void InstallHookLocked(Service &s){
+ if(s.hooksInstalled)return;
+ adoptHook()=&AdoptHookImpl;warmHook()=&WarmImpl;releaseHook()=&DropImpl;
+ s.hooksInstalled=true;
+}
 // Always retires a claimed Transfer19, including stack unwinding on host OOM.
 struct OwnedTransfer {
  Transfer19 *t=nullptr;
@@ -254,7 +341,7 @@ struct OwnedTransfer {
  OwnedTransfer(const OwnedTransfer&)=delete;
  OwnedTransfer& operator=(const OwnedTransfer&)=delete;
 };
-bool FinishAdopted(Transfer19 *t,const CbzPageEntry &entry,std::vector<unsigned char> *out,size_t max_bytes,const std::atomic<bool> *cancelFlag){
+bool FinishAdopted(Transfer19 *t,const CbzPageEntry &entry,SharedBytes *out,size_t max_bytes,const std::atomic<bool> *cancelFlag){
  OwnedTransfer owned(t);
  const uint32_t urlId=UrlHash(entry.path);
  const size_t initial=t->body.size();
@@ -266,7 +353,7 @@ bool FinishAdopted(Transfer19 *t,const CbzPageEntry &entry,std::vector<unsigned 
    // No curl call is executing. A replacement reader may reclaim this same
    // multi and prefix. Menu, shutdown and generation changes retire it.
    Guard guard(&service().lock);
-   if(t->generation==generation && osGetTime()-t->started<15000){
+   if(!t->retired && t->generation==generation && osGetTime()-t->started<15000){
     audit19::httpf("transfer_park open_id=%llu transfer_id=%u bytes=%lu url_id=%08x\n",
        (unsigned long long)audit19::currentId(),(unsigned)t->transferId,(unsigned long)t->body.size(),urlId);
     t->claimed=false;owned.release();return false;
@@ -317,39 +404,42 @@ bool FinishAdopted(Transfer19 *t,const CbzPageEntry &entry,std::vector<unsigned 
     (unsigned long long)audit19::currentId(),urlId,status,(int)rc,(unsigned long)t->body.size(),reason);
   return false;
  }
- // Reuse the received body instead of copying it through a temporary vector.
- std::string body;
- body.swap(t->body);
+ // Copy the adopted string once, as R20 did, but outside the service lock.
+ const size_t originalCharge=t->body.capacity();
+ const size_t bodySize=t->body.size();
  bool genOk=false,stored=false;size_t cachedTotal=0;int cachedPages=0;
+ {Guard guard(&service().lock);if(t->retired || t->generation!=generation || (cancelFlag&&cancelFlag->load(std::memory_order_acquire)))return false;}
+ SharedBytes payload=std::make_shared<const std::vector<unsigned char>>(t->body.begin(),t->body.end());
+ std::string().swap(t->body);
  {
   Guard guard(&service().lock);
-  if(t->generation==generation){
+  if(!t->retired && t->generation==generation && !(cancelFlag&&cancelFlag->load(std::memory_order_acquire))){
    genOk=true;
-   out->assign(body.begin(),body.end());
-   stored=StoreCacheMoveLocked(entry.path,std::move(body));
+   if(originalCharge<=budget/2)stored=StoreCacheSharedLocked(entry.path,payload);
    cachedTotal=cacheBytes;cachedPages=(int)cache.size();
   }
  }
  if(!genOk){
   audit19::httpf("page19 open_id=%llu url_id=%08x status=%ld curl=%d bytes=%lu reason=generation source=prediction_reuse\n",
-    (unsigned long long)audit19::currentId(),urlId,status,(int)CURLE_OK,(unsigned long)body.size());
+    (unsigned long long)audit19::currentId(),urlId,status,(int)CURLE_OK,(unsigned long)bodySize);
   return false;
  }
+ *out=std::move(payload);
  if(!stored){
   audit19::httpf("cache19 open_id=%llu url_id=%08x result=cache_rejected reason=size source=prediction_reuse bytes=%lu cache_bytes=%lu cache_pages=%d\n",
-    (unsigned long long)audit19::currentId(),urlId,(unsigned long)out->size(),(unsigned long)cachedTotal,cachedPages);
+    (unsigned long long)audit19::currentId(),urlId,(unsigned long)(*out)->size(),(unsigned long)cachedTotal,cachedPages);
   return true;
  }
  audit19::httpf("cache19 open_id=%llu url_id=%08x result=store source=prediction_reuse bytes=%lu cache_bytes=%lu cache_pages=%d\n",
-   (unsigned long long)audit19::currentId(),urlId,(unsigned long)out->size(),(unsigned long)cachedTotal,cachedPages);
+   (unsigned long long)audit19::currentId(),urlId,(unsigned long)(*out)->size(),(unsigned long)cachedTotal,cachedPages);
  return true;
 }
 }
 const char *Folder(){return "manga-online:";}
 bool IsVirtual(const std::string &p){return p.compare(0,14,"manga-online:/")==0;}
 bool InitNetwork(){
- InstallHook();DropImpl();
  Service &s=service(); Guard guard(&s.lock); if(s.ready)return true;
+ InstallHookLocked(s);
  s.mem=static_cast<u32*>(memalign(4096,1024*1024));
  if(!s.mem){audit19::allocFailure("network_buffer",1024*1024,"no_memory");return false;}
  if(R_FAILED(socInit(s.mem,1024*1024))){free(s.mem);s.mem=nullptr;return false;}
@@ -370,18 +460,24 @@ void AttachShare(void *handle){
  if(h&&s.share)curl_easy_setopt(h,CURLOPT_SHARE,s.share);
 }
 void Prepare(const std::string &file,const std::string &chapter,const std::vector<std::string> &urls){
- InstallHook();DropImpl();
+ std::list<Transfer19*> retired;
  size_t observedCacheBytes=0,cacheCapacity=0;int observedCachePages=0;
  {
   Guard guard(&service().lock);
+  InstallHookLocked(service());
+  // Retire old transfers atomically with the generation transition. A
+  // claimed worker cannot park an old transfer after this point.
+  RetireLocked(retired);
   const std::string next=std::string(Folder())+"/"+file;
   if(identity!=next || referer!=chapter || pages!=urls){
-   cache.clear();cacheBytes=0;transferSeen19.clear();inflight19.clear();
+   for(const auto &c:cache)RetirePayloadLocked(c.bytes);
+   cache.clear();cacheBytes=0;RetiredBytesLocked();transferSeen19.clear();inflight19.clear();
   }
   identity=next;referer=chapter;pages=urls;++generation;rejectedDimensions.assign(pages.size(),0);
   observedCachePages=(int)cache.size();
   for(const auto &c:cache){observedCacheBytes+=c.bytes.size();cacheCapacity+=c.bytes.capacity();}
  }
+ ReleaseRetired(retired);
  Service &s=service();
  const uint64_t locks=s.lockCount.exchange(0,std::memory_order_relaxed);
  const uint64_t waitTotal=s.lockWaitTotalUs.exchange(0,std::memory_order_relaxed);
@@ -412,10 +508,11 @@ bool Index(const std::string &path,std::vector<CbzPageEntry> *entries){
  for(const auto &url:pages){CbzPageEntry e;e.path=url;e.normalized_path=referer;entries->push_back(e);}return true;
 }
 Connection::~Connection(){if(handle){curl_easy_cleanup(static_cast<CURL*>(handle));}}
-bool Read(const CbzPageEntry &entry,std::vector<unsigned char> *out,size_t max_bytes,const std::atomic<bool> *cancelFlag, Connection *connection){
- if(!out||entry.path.compare(0,8,"https://")!=0)return false;
- out->clear(); const uint32_t urlId=UrlHash(entry.path);
- unsigned gen=0;
+bool ReadShared(const CbzPageEntry &entry,SharedBytes *result,size_t max_bytes,const std::atomic<bool> *cancelFlag, Connection *connection){
+ if(!result)return false;
+ result->reset();
+ if(entry.path.compare(0,8,"https://")!=0)return false; const uint32_t urlId=UrlHash(entry.path);
+ unsigned gen=0; bool generationBound=false;
  bool cacheHit=false,cacheOversize=false;size_t cachedSize=0;
  size_t hitCacheBytes=0;int hitCachePages=0;
  Transfer19 *claimed=nullptr;
@@ -424,19 +521,23 @@ bool Read(const CbzPageEntry &entry,std::vector<unsigned char> *out,size_t max_b
  bool allowAdopted=true;
  int spins=0;
  const uint64_t queueStartUs=NowUs();
+ CacheBuffer hit;
  for(;;){
   for(;;){
    bool busy=false;
    const char *busyReason="adopted_claimed";
    cacheHit=false;cacheOversize=false;cachedSize=0;
-   hitCacheBytes=0;hitCachePages=0;claimed=nullptr;
+   hitCacheBytes=0;hitCachePages=0;claimed=nullptr;hit=CacheBuffer();
    {
     Guard guard(&service().lock);
-    gen=generation;
+    if((cancelFlag&&cancelFlag->load(std::memory_order_acquire)) ||
+       (generationBound&&gen!=generation) || entry.normalized_path!=referer ||
+       std::find(pages.begin(),pages.end(),entry.path)==pages.end())return false;
+    gen=generation;generationBound=true;
     for(auto i=cache.begin();i!=cache.end();++i)if(i->url==entry.path){
      cacheHit=true;cachedSize=i->bytes.size();
      if(cachedSize>max_bytes){cacheOversize=true;break;}
-     out->assign(i->bytes.begin(),i->bytes.end());
+     hit=i->bytes;
      cache.splice(cache.begin(),cache,i);hitCacheBytes=cacheBytes;hitCachePages=(int)cache.size();
      break;
     }
@@ -446,7 +547,7 @@ bool Read(const CbzPageEntry &entry,std::vector<unsigned char> *out,size_t max_b
      return false;
     }
     if(!cacheHit&&allowAdopted){
-     for(auto it=adopted19.begin();it!=adopted19.end();++it)if((*it)->generation==gen&&(*it)->url==entry.path&&(*it)->referer==entry.normalized_path){
+     for(auto it=adopted19.begin();it!=adopted19.end();++it)if(!(*it)->retired&&(*it)->generation==gen&&(*it)->url==entry.path&&(*it)->referer==entry.normalized_path){
       if(!(*it)->claimed){(*it)->claimed=true;claimed=*it;}
       else busy=true;
       break;
@@ -488,12 +589,35 @@ bool Read(const CbzPageEntry &entry,std::vector<unsigned char> *out,size_t max_b
     audit19::httpf("cache19 open_id=%llu url_id=%08x result=hit_rejected bytes=%lu limit=%lu cache_bytes=%lu cache_pages=%d\n",(unsigned long long)audit19::currentId(),urlId,(unsigned long)cachedSize,(unsigned long)max_bytes,(unsigned long)hitCacheBytes,hitCachePages);
     return false;
    }
+   if(hit.vector)*result=std::move(hit.vector);
+   else if(hit.string){
+    // The string is pinned across eviction. No full-size allocation under the lock.
+    SharedBytes converted=std::make_shared<const std::vector<unsigned char>>(hit.string->begin(),hit.string->end());
+    {Guard guard(&service().lock);
+     if(gen!=generation||(cancelFlag&&cancelFlag->load(std::memory_order_acquire)))return false;
+     for(auto i=cache.begin();i!=cache.end();++i)if(i->url==entry.path){
+      if(i->bytes.string==hit.string && converted->capacity()<=i->bytes.capacity()){
+       // Release our own old snapshot before testing whether other readers
+       // pin that allocation. If conversion could exceed the cache budget,
+       // keep the existing string and deliver this private vector only.
+       hit.string.reset();
+       const size_t old=i->bytes.capacity();
+       const bool pinned=i->bytes.string.use_count()>1;
+       const size_t projected=cacheBytes-old+RetiredBytesLocked()+reservedCacheBytes+converted->capacity()+(pinned?old:0);
+       if(projected<=budget){RetirePayloadLocked(i->bytes);cacheBytes-=old;i->bytes=CacheBuffer(converted);cacheBytes+=i->bytes.capacity();}
+      }
+      break;
+     }
+     hitCacheBytes=cacheBytes;hitCachePages=(int)cache.size();
+    }
+    *result=std::move(converted);
+   }else return false;
    audit19::httpf("cache19 open_id=%llu url_id=%08x result=hit bytes=%lu cache_bytes=%lu cache_pages=%d dedup=%d\n",(unsigned long long)audit19::currentId(),urlId,(unsigned long)cachedSize,(unsigned long)hitCacheBytes,hitCachePages,waitedInflight?1:0);
    return true;
   }
   if(claimed){
    audit19::httpf("transfer_reuse open_id=%llu url_id=%08x source=prediction state=claimed bytes=%lu\n",(unsigned long long)audit19::currentId(),urlId,(unsigned long)claimed->body.size());
-   const bool adopted=FinishAdopted(claimed,entry,out,max_bytes,cancelFlag);
+   const bool adopted=FinishAdopted(claimed,entry,result,max_bytes,cancelFlag);
    claimed=nullptr;
    if(adopted)return true;
    if(cancelFlag&&cancelFlag->load(std::memory_order_acquire))return false;
@@ -503,7 +627,7 @@ bool Read(const CbzPageEntry &entry,std::vector<unsigned char> *out,size_t max_b
    // the same URL still wait for this network request instead of downloading
    // a second copy. Never claim another adopted transfer in this call.
    audit19::httpf("prediction_fallback open_id=%llu url_id=%08x\n",(unsigned long long)audit19::currentId(),urlId);
-   out->clear();missLogged=true;busyLogged=false;spins=0;allowAdopted=false;
+   result->reset();missLogged=true;busyLogged=false;spins=0;allowAdopted=false;
    continue;
   }
   break;
@@ -511,6 +635,7 @@ bool Read(const CbzPageEntry &entry,std::vector<unsigned char> *out,size_t max_b
  if(!missLogged)audit19::httpf("cache19 open_id=%llu url_id=%08x result=miss\n",(unsigned long long)audit19::currentId(),urlId);
  if(!InitNetwork())return false;
  const unsigned transferId=audit19::nextTransfer();
+ std::vector<unsigned char> data;auto out=&data;
  Sink sink{out,std::min(max_bytes,m3::policy::kMaxResponseBytes),cancelFlag};
  Connection once;
  Connection &transport = connection ? *connection : once;
@@ -528,6 +653,7 @@ bool Read(const CbzPageEntry &entry,std::vector<unsigned char> *out,size_t max_b
   curl_easy_setopt(h,CURLOPT_LOW_SPEED_LIMIT,1024L);curl_easy_setopt(h,CURLOPT_LOW_SPEED_TIME,10L);
   curl_easy_setopt(h,CURLOPT_TIMEOUT,45L);
   curl_easy_setopt(h,CURLOPT_DNS_CACHE_TIMEOUT,300L);
+  if(transport.singleIdle)curl_easy_setopt(h,CURLOPT_MAXCONNECTS,1L);
   curl_easy_setopt(h,CURLOPT_BUFFERSIZE,65536L);
   curl_easy_setopt(h,CURLOPT_NOSIGNAL,1L);
   curl_easy_setopt(h,CURLOPT_XFERINFOFUNCTION,Progress);curl_easy_setopt(h,CURLOPT_XFERINFODATA,&sink);curl_easy_setopt(h,CURLOPT_NOPROGRESS,0L);
@@ -546,12 +672,14 @@ bool Read(const CbzPageEntry &entry,std::vector<unsigned char> *out,size_t max_b
    rc==CURLE_OPERATION_TIMEDOUT||rc==CURLE_SSL_CONNECT_ERROR||
    rc==CURLE_GOT_NOTHING||rc==CURLE_SEND_ERROR||rc==CURLE_RECV_ERROR);
  if(transient && out->empty() && !(cancelFlag&&cancelFlag->load(std::memory_order_acquire))){
-  audit19::httpf("transfer_retry open_id=%llu url_id=%08x curl=%d\n",
-    (unsigned long long)audit19::currentId(),urlId,(int)rc);
-  svcSleepThread(150000000LL);
-  configure();
-  rc=curl_easy_perform(h);
-  retried=1;
+  if(!WaitRetryBackoff(cancelFlag))rc=CURLE_ABORTED_BY_CALLBACK;
+  else {
+   audit19::httpf("transfer_retry open_id=%llu url_id=%08x curl=%d\n",
+     (unsigned long long)audit19::currentId(),urlId,(int)rc);
+   configure();
+   rc=curl_easy_perform(h);
+   retried=1;
+  }
  }
  long status=0;curl_easy_getinfo(h,CURLINFO_RESPONSE_CODE,&status);
  if(rc==CURLE_OK&&(status==403||status==404||status==410))InvalidateIndex(entry.normalized_path);
@@ -585,23 +713,31 @@ bool Read(const CbzPageEntry &entry,std::vector<unsigned char> *out,size_t max_b
   std::vector<unsigned char>().swap(*out);
  }
  else {
-  bool genOk=false,stored=false;
-  size_t cachedTotal=0;int cachedPages=0;
-  {Guard guard(&service().lock);if(gen==generation){genOk=true;stored=StoreCacheLocked(entry.path,*out);cachedTotal=cacheBytes;cachedPages=(int)cache.size();}}
+  bool stored=false;size_t cachedTotal=0;int cachedPages=0;SharedBytes payload;
+  const size_t received=data.size();
+  bool genOk=StoreReceived(gen,entry.path,data,payload,cancelFlag,stored,cachedTotal,cachedPages);
   if(!genOk){
    audit19::httpf("page19 open_id=%llu url_id=%08x status=%ld curl=%d bytes=%lu reason=generation source=network\n",
-     (unsigned long long)audit19::currentId(),urlId,status,(int)rc,(unsigned long)out->size());
+     (unsigned long long)audit19::currentId(),urlId,status,(int)rc,(unsigned long)received);
    {Guard guard(&service().lock);transferSeen19.erase(urlId);}
    out->clear();return false;
   }
+  *result=std::move(payload);
   if(!stored){
-   audit19::httpf("cache19 open_id=%llu url_id=%08x result=cache_rejected reason=size bytes=%lu cache_bytes=%lu cache_pages=%d\n",(unsigned long long)audit19::currentId(),urlId,(unsigned long)out->size(),(unsigned long)cachedTotal,cachedPages);
+   audit19::httpf("cache19 open_id=%llu url_id=%08x result=cache_rejected reason=size bytes=%lu cache_bytes=%lu cache_pages=%d\n",(unsigned long long)audit19::currentId(),urlId,(unsigned long)received,(unsigned long)cachedTotal,cachedPages);
    return ok;
   }
-  audit19::httpf("cache19 open_id=%llu url_id=%08x result=store bytes=%lu cache_bytes=%lu cache_pages=%d\n",(unsigned long long)audit19::currentId(),urlId,(unsigned long)out->size(),(unsigned long)cachedTotal,cachedPages);
+  audit19::httpf("cache19 open_id=%llu url_id=%08x result=store bytes=%lu cache_bytes=%lu cache_pages=%d\n",(unsigned long long)audit19::currentId(),urlId,(unsigned long)received,(unsigned long)cachedTotal,cachedPages);
  }
  return ok;
 }
+bool Read(const CbzPageEntry &entry,std::vector<unsigned char> *out,size_t max_bytes,const std::atomic<bool> *cancelFlag, Connection *connection){
+ if(!out)return false;
+ out->clear();SharedBytes payload;
+ if(!ReadShared(entry,&payload,max_bytes,cancelFlag,connection))return false;
+ out->assign(payload->begin(),payload->end());return true;
+}
+
 bool Prime15(const std::string &chapter,const std::string &url,std::string data){
  if(data.empty()||data.size()>3u*1024u*1024u||url.compare(0,8,"https://")!=0)return false;
  int w=0,h=0;
@@ -611,16 +747,16 @@ bool Prime15(const std::string &chapter,const std::string &url,std::string data)
  Guard guard(&service().lock);
  if(chapter!=referer||std::find(pages.begin(),pages.end(),url)==pages.end())return false;
  for(const auto &item:cache)if(item.url==url)return true;
- if(charge>budget/2 || cacheBytes+charge>budget || cache.size()>=maxPages){
+ if(charge>budget/2 || cacheBytes+RetiredBytesLocked()+reservedCacheBytes+charge>budget || cache.size()>=maxPages){
   audit19::httpf("cache19 open_id=%llu url_id=%08x result=prime_rejected bytes=%lu capacity=%lu reason=%s cache_bytes=%lu cache_pages=%d\n",
     (unsigned long long)audit19::currentId(),UrlHash(url),(unsigned long)size,(unsigned long)charge,
     cache.size()>=maxPages?"pages":"budget",(unsigned long)cacheBytes,(int)cache.size());
   return false;
  }
- cache.push_front(Cached{url,std::move(data)});
+ cache.push_front(Cached{url,CacheBuffer(std::move(data))});
  cacheBytes+=charge;return true;
 }
 bool CachedPage(const CbzPageEntry &entry){
- Guard guard(&service().lock);for(const auto &c:cache)if(c.url==entry.path)return true;return false;
+ Guard guard(&service().lock);if(entry.normalized_path!=referer)return false;for(const auto &c:cache)if(c.url==entry.path)return true;return false;
 }
 }

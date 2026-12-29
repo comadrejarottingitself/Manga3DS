@@ -20,11 +20,17 @@ fz_locks_context g_mupdf_locks_ctx;
 u16 g_gray_to_rgb565[256];
 
 void InitMuPdfLocks() {
-  for (int i = 0; i < FZ_LOCK_MAX; i++)
-    LightLock_Init(&s_mupdf_locks[i]);
-  g_mupdf_locks_ctx.user = NULL;
-  g_mupdf_locks_ctx.lock = MuPdfLockAcquire;
-  g_mupdf_locks_ctx.unlock = MuPdfLockRelease;
+  // Locked context initialization can occur on the reader and cover worker
+  // concurrently. Never reset a lock already in use by another context.
+  static const bool ready = [](){
+    for (int i = 0; i < FZ_LOCK_MAX; i++)
+      LightLock_Init(&s_mupdf_locks[i]);
+    g_mupdf_locks_ctx.user = NULL;
+    g_mupdf_locks_ctx.lock = MuPdfLockAcquire;
+    g_mupdf_locks_ctx.unlock = MuPdfLockRelease;
+    return true;
+  }();
+  (void)ready;
 }
 
 void EnsureGrayLut() {

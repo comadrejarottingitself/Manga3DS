@@ -8,7 +8,7 @@ inline uint16_t pixel(unsigned c,int g,int prev,int up,int right,int down,int st
       const int r=c>>11,b=c&31;
       if(r*2-g>3 || g-r*2>3 || b*2-g>3 || g-b*2>3)return c;
       int edge=4*g-prev-up-right-down;
-      int delta=edge/(strength==1?8:4);
+      int delta=strength==1?edge/8:edge/4;
       if(!delta)return c;
       delta=delta>limit?limit:delta< -limit?-limit:delta;
       int v=g+delta;

@@ -1,6 +1,6 @@
 from pathlib import Path
 import struct
-def verify(d):
+def verify(d,expected_version=35):
  def align(n):return (n+63)&~63
  header,kind,ver,cert,ticket,tmd,meta,size=struct.unpack_from('<IHHIIIIQ',d)
  start=align(align(align(header)+cert)+ticket)
@@ -8,7 +8,7 @@ def verify(d):
  sig=struct.unpack_from('>I',d,start)[0]
  base=start+{0x10004:0x140,0x10003:0x240,0x10005:0x80}[sig]
  version=struct.unpack_from('>H',d,base+0x9c)[0]
- if version!=35:raise ValueError('TMD incorrecta '+str(version))
+ if version!=expected_version:raise ValueError('TMD incorrecta '+str(version))
  print('TMD',version)
  tid=d[base+76:base+84].hex().upper()
  if tid!='000400000F4A7300':raise ValueError('Title ID inesperado '+tid)
@@ -16,4 +16,6 @@ def verify(d):
  if d[offset+256:offset+260]!=b'NCCH':raise ValueError('NCCH ausente')
  if d[offset+280:offset+288][::-1].hex().upper()!=tid:raise ValueError('ID NCCH diferente')
  print('CIA verificada. Title ID',tid)
-if __name__=='__main__':verify(Path('Manga3DS.cia').read_bytes())
+if __name__=='__main__':
+ import sys
+ verify(Path('Manga3DS.cia').read_bytes(), int(sys.argv[1]) if len(sys.argv)>1 else 35)

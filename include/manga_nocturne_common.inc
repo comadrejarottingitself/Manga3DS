@@ -1,11 +1,21 @@
+#include "app/version.h"
+#include "visual/nocturne_theme.h"
 // Visual controller for the native Nocturne V4 translation. No input routing
 // or I/O, no artificial wait. Every animation event is replaceable instantly.
 namespace NFont=nocturne_reference_fonts;
 namespace NV=v4;
-static constexpr int nvInk=0x090809,nvPanel=0x211a1e,nvCar=0x94142e,nvCrimson=0xb71e3c,
- nvAccent=0xd12b49,nvIvory=0xeae5da,nvGrey=0xb9afb0,nvGreen=0x8eafa1;
+static constexpr int nvInk=0x090809,nvIvory=0xeae5da,nvGrey=0xb9afb0,nvGreen=0x8eafa1;
+static inline int nvPanel(){return nocturne_theme::Tone(0x211a1e);}
+static inline int nvCar(){return nocturne_theme::Tone(0x94142e);}
+static inline int nvCrimson(){return nocturne_theme::Tone(0xb71e3c);}
+static inline int nvAccent(){return nocturne_theme::Tone(0xd12b49);}
+// Persistent preference: Auto (reduce decorative work on Old), Full,
+// Reduced, Off. No effect on manga rendering quality or input mappings.
+static int nvMotionMode=0;
+static bool nvMotionModern=false;
+static int nvMotion(){return nvMotionMode==0?(nvMotionModern?1:2):nvMotionMode;}
 enum class V4Fx:uint8_t {None,Tab,Focus,Detail,Chapter,Favorite,Mark,Download,Complete,Error,Confirm,Back,Loading};
-static int v4Duration(V4Fx fx){
+static int v4BaseDuration(V4Fx fx){
  switch(fx){
  case V4Fx::Tab:return 190;case V4Fx::Focus:return 170;case V4Fx::Detail:return 210;
  case V4Fx::Chapter:return 210;case V4Fx::Favorite:return 240;case V4Fx::Mark:return 150;
@@ -13,14 +23,15 @@ static int v4Duration(V4Fx fx){
  case V4Fx::Confirm:return 160;case V4Fx::Back:return 140;case V4Fx::Loading:return 200;
  default:return 0;}
 }
+static int v4Duration(V4Fx fx){const int d=v4BaseDuration(fx);return nvMotion()==3?0:nvMotion()==2?d*3/5:d;}
 struct V4Animation {
  V4Fx fx=V4Fx::None; uint32_t started=0,lastPaint=0; bool fresh=false;
- void start(V4Fx next,uint32_t now){fx=next;started=lastPaint=now;fresh=true;}
+ void start(V4Fx next,uint32_t now){fx=next;started=lastPaint=now;fresh=fx!=V4Fx::None;}
  int phase(uint32_t now)const{int d=v4Duration(fx);return !d?256:(uint32_t)(now-started)>=(uint32_t)d?256:int((now-started)*256/d);}
  bool frame(uint32_t now){
   if(fx==V4Fx::None)return false;
   if(phase(now)==256){fx=V4Fx::None;fresh=false;return true;}
-  if(fresh||(uint32_t)(now-lastPaint)>=25){lastPaint=now;fresh=false;return true;}
+  if(fresh||(uint32_t)(now-lastPaint)>=(nvMotion()==2?50u:25u)){lastPaint=now;fresh=false;return true;}
   return false;
  }
 };
@@ -30,11 +41,12 @@ static void nvStart(V4Fx fx){v4anim.start(fx,nvNow());}
 static int nvPhase(){const int r=256-v4anim.phase(nvNow());return 256-r*r/256;}
 static bool nvFrame(){return v4anim.frame(nvNow());}
 static uint32_t nvBgFrame=0,nvBgUntil=0;
-static void nvKickBg(){nvBgUntil=nvNow()+200;nvBgFrame=nvNow()-40;}
-static bool nvBackgroundFrame(){uint32_t n=nvNow();if((int32_t)(nvBgUntil-n)<0)return false;if(n-nvBgFrame>=25){nvBgFrame=n;return true;}return false;}
+static void nvKickBg(){if(nvMotion()==1){nvBgUntil=nvNow()+200;nvBgFrame=nvNow()-40;}}
+static bool nvBackgroundFrame(){if(nvMotion()!=1)return false;uint32_t n=nvNow();if((int32_t)(nvBgUntil-n)<0)return false;if(n-nvBgFrame>=25){nvBgFrame=n;return true;}return false;}
 
 static void nvDots(Canvas &c,int y0=0,int y1=240){
- for(int y=y0+6;y<y1;y+=8)for(int x=6;x<c.w;x+=8)c.pixel(x,y,0x9c5261,18);
+ const int dot=nocturne_theme::Tone(0x9c5261);
+ for(int y=y0+6;y<y1;y+=8)for(int x=6;x<c.w;x+=8)c.pixel(x,y,dot,18);
 }
 static void nvBase(Canvas&c){NV::cachedBase(c);}
 static void nvIcon(Canvas&c,visual::IconId id,int x,int y,int col,int size=16){
@@ -43,27 +55,27 @@ static void nvIcon(Canvas&c,visual::IconId id,int x,int y,int col,int size=16){
 }
 static void nvHeader(Canvas &c,const string&title,const string&section,int height=40){
  const NV::Point poly[]={{0,0},{c.w,0},{c.w,height*62/100},{0,height}};
- NV::polygon(c,poly,nvCar);
+ NV::polygon(c,poly,nvCar());
  const NV::Point low[]={{0,height-8},{c.w,height*62/100-4},{c.w,height*62/100},{0,height}};
- NV::polygon(c,low,0x5b1226);
+ NV::polygon(c,low,nocturne_theme::Tone(0x5b1226));
  const NV::Point gleam[]={{c.w-81,0},{c.w,0},{c.w,4},{c.w-91,7}};
- NV::polygon(c,gleam,nvCrimson);
+ NV::polygon(c,gleam,nvCrimson());
  const int shake=(v4anim.fx==V4Fx::Tab)?(256-nvPhase())*9/256:0;
  c.type(15-shake,4,title,nvInk,NFont::section26,c.w-58);
  c.type(12-shake,1,title,nvIvory,NFont::section26,c.w-61);
  const int sw=Canvas::width(section,NFont::status10);
  c.type(c.w-sw-8,6,section,nvIvory,NFont::status10,c.w-3);
  // Angular stripe follows a tab change, never covers target labels.
- if(v4anim.fx==V4Fx::Tab){int p=nvPhase();const NV::Point a[]={{0,height-3},{c.w*p/256,height-3},{c.w*p/256+8,height},{0,height}};NV::polygon(c,a,nvAccent);}
+ if(v4anim.fx==V4Fx::Tab){int p=nvPhase();const NV::Point a[]={{0,height-3},{c.w*p/256,height-3},{c.w*p/256+8,height},{0,height}};NV::polygon(c,a,nvAccent());}
 }
 static void nvAngledButton(Canvas&c,int x,int y,int w,int h,const string&text,bool focus=true,
  const ink::Font&f=NFont::action13,int slant=6){
  const int fill=focus?nvIvory:nvInk,ink=focus?nvInk:nvGrey;
- NV::slant(c,x+2,y+2,w,h,slant,focus?nvCar:0x34212a);
- NV::slant(c,x,y,w,h,slant,focus?nvIvory:0x3a2830);
+ NV::slant(c,x+2,y+2,w,h,slant,focus?nvCar():nocturne_theme::Tone(0x34212a));
+ NV::slant(c,x,y,w,h,slant,focus?nvIvory:nocturne_theme::Tone(0x3a2830));
  NV::slant(c,x+1,y+1,w-2,h-2,slant,fill);
  const NV::Point gloss[]={{x+slant+1,y+1},{x+w-1,y+1},{x+w-3,y+3},{x+slant,y+3}};
- NV::polygon(c,gloss,focus?0xffffff:0x523240,focus?70:108);
+ NV::polygon(c,gloss,focus?0xffffff:nocturne_theme::Tone(0x523240),focus?70:108);
  int width=Canvas::width(text,f);
  c.type(x+max(8,(w-width)/2),y+max(0,(h-f.height)/2),text,ink,f,x+w-5);
 }
@@ -82,9 +94,9 @@ static void nvActionFx(Canvas&c,int y=201){
  case V4Fx::Favorite:case V4Fx::Complete:
   for(int j=0;j<4;j++)c.rect(c.w-32+j*5,y-3-j,3,7,nvIvory);break;
  case V4Fx::Error:
-  c.rect(8+(p/32%2)*3,y,w,2,nvAccent);break;
- case V4Fx::Back:c.rect(10,y,w-dx,2,nvCar);break;
- case V4Fx::Download:c.rect(10,y,dx,2,nvCar);break;
+  c.rect(8+(p/32%2)*3,y,w,2,0xd12b49);break;
+ case V4Fx::Back:c.rect(10,y,w-dx,2,nvCar());break;
+ case V4Fx::Download:c.rect(10,y,dx,2,nvCar());break;
  case V4Fx::Mark:NV::slant(c,10+dx,y-3,10,5,2,nvIvory);break;
  case V4Fx::Loading:c.rect(10+dx/2,y,10,2,nvGreen);break;
  default:break;
@@ -107,11 +119,11 @@ namespace V4Layout {
 static void nvSystem(Canvas&c){
  strip.update();
  c.type(10,9,"Manga",nvIvory,NFont::wordmark22,164);
- c.type(10+Canvas::width("Manga",NFont::wordmark22),9,"3DS",nvAccent,NFont::wordmark22,168);
- c.rect(284,7,108,19,nvInk);c.rect(284,26,108,1,nvCrimson);
+ c.type(10+Canvas::width("Manga",NFont::wordmark22),9,"3DS",nvAccent(),NFont::wordmark22,168);
+ c.rect(284,7,108,19,nvInk);c.rect(284,26,108,1,nvCrimson());
  time_t wall=time(NULL);char clock[10]={};strftime(clock,sizeof clock,"%H:%M",gmtime(&wall));
  c.type(289,10,clock,nvIvory,NFont::status10,320);
- for(int i=0;i<3;i++)c.rect(321+i*3,21-3*(i+1),2,3*(i+1),i<strip.signal?nvGreen:0x493a40);
+ for(int i=0;i<3;i++)c.rect(321+i*3,21-3*(i+1),2,3*(i+1),i<strip.signal?nvGreen:nocturne_theme::Tone(0x493a40));
  c.type(332,10,strip.signal?"NET":"--",nvGreen,NFont::meta8,350);
  c.rect(350,12,15,9,nvGrey);c.rect(365,15,2,3,nvGrey);c.rect(351,13,13,7,nvInk);
  if(strip.valid)c.rect(352,14,11*strip.percent/100,5,strip.charging?nvGreen:nvIvory);
@@ -121,28 +133,15 @@ static void nvSystem(Canvas&c){
 
 #include "manga_nocturne_splash.inc"
 
-static visual::MascotAnimator nvMascot;
-static visual::AtlasTexture nvAtlas;
-static visual::ClipSet nvClips;
-static bool nvMascotInit=false,nvMascotOk=false;
-static visual::MascotState nvMascotRequested=visual::MascotState::Count;
+#include "visual/nocturne_polish_art.h"
 static uint32_t nvMascotFrame=0;
 static void nvDrawMascot(Canvas&c,int x,int y,visual::MascotState state,int scale=2){
- if(!nvMascotInit){
-  nvMascotInit=true;nvClips=visual::nocturne_candidate_old::ClipSetData();
-  nvMascotOk=visual::ValidateClipSet(nvClips,false)&&nvAtlas.Load(nvClips.atlasBytes,nvClips.atlasSize,false);
-  if(nvMascotOk){visual::AnimatorConfig cfg;cfg.enabled=true;cfg.scale=scale;cfg.crossfadeMs=100;nvMascot.Init(&nvClips,cfg,nvNow());}
- }
- if(!nvMascotOk){if(scale==1)nocturne_art::DrawMascotSmall(c,x,y);else nocturne_art::DrawMascotLarge(c,x,y);return;}
- uint32_t n=nvNow();
- nvMascot.SetScale(scale);
- if(state!=nvMascotRequested){nvMascotRequested=state;nvMascot.Play(state,n,true);}
- nvMascot.Update(n);
- if(nvMascot.Finished()&&nvMascot.SuggestedNext()!=visual::MascotState::Count)nvMascot.Play(nvMascot.SuggestedNext(),n);
- nvMascot.Draw(c,nvAtlas,x,y);
- nvMascotFrame=n;
+ // The two menu callers request Read. Prepacked art avoids the old allocated atlas.
+ (void)state;const uint32_t n=nvNow();const int motion=nvMotion();
+ const auto pose=motion==3?nocturne_polish_art::Pose::Original:(motion!=2&&n%3600u>=3350u&&n%3600u<3530u)?nocturne_polish_art::Pose::Blink:nocturne_polish_art::Pose::Reading;
+ nocturne_polish_art::DrawSmall(c,pose,x,y,scale==1?40:80);nvMascotFrame=n;
 }
-static bool nvMascotTick(){return nvNow()-nvMascotFrame>120;}
+static bool nvMascotTick(){return nvMotion()!=3&&nvNow()-nvMascotFrame>(nvMotion()==2?240u:120u);}
 
 static string nvFit(const string&s,const ink::Font&f,int maxW){
  if(Canvas::width(s,f)<=maxW)return s;

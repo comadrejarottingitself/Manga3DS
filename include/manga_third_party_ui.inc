@@ -5,6 +5,9 @@ static std::string nvLegalSummary(){
  const std::string common="Copyright (C) 2007-2025 Ray Haleblian (dslibris).\n3DS port 2026: Rigle (Rodrigo Iglesias), 3dslibris.\nManga3DS modifications - comadreja.\nMuPDF - Artifex Software and contributors.\n\n";
  if(uiLang==Lang::Ru)return common+"Исходный код: GPL v2 или позднее. Совместное приложение: AGPL v3 или позднее.\nРаспространяется без гарантий. Вы можете распространять работу в соответствии с условиями лицензии.\nПолные тексты лицензий доступны в этом меню. Исходный код этой тестовой сборки поставляется отдельно.\nhttps://github.com/comadrejarottingitself/Manga3DS";
  if(uiLang==Lang::En)return common+"Inherited code: GNU GPL v2 or later. Combined application: GNU AGPL v3 or later.\nProvided without warranty. You may redistribute the work under the license terms.\nFull license texts and notices are available in this menu. Corresponding source for this private test build is supplied separately.\nhttps://github.com/comadrejarottingitself/Manga3DS";
+ if(uiLang==Lang::Fr)return common+"Code hérité : GNU GPL v2 ou ultérieure. Application combinée : GNU AGPL v3 ou ultérieure.\nSans garantie. Redistribution autorisée selon les conditions de la licence.\nLes textes intégraux et avis sont disponibles dans ce menu. Le code source de cette version privée est fourni séparément.\nhttps://github.com/comadrejarottingitself/Manga3DS";
+ if(uiLang==Lang::PtBr)return common+"Código herdado: GNU GPL v2 ou posterior. Aplicativo combinado: GNU AGPL v3 ou posterior.\nSem garantia. A redistribuição é permitida sob os termos da licença.\nOs textos completos e avisos estão neste menu. O código-fonte desta versão privada é fornecido separadamente.\nhttps://github.com/comadrejarottingitself/Manga3DS";
+ if(uiLang==Lang::It)return common+"Codice ereditato: GNU GPL v2 o successiva. Applicazione combinata: GNU AGPL v3 o successiva.\nFornita senza garanzie. Puoi ridistribuirla alle condizioni della licenza.\nI testi completi e gli avvisi sono disponibili in questo menu. Il codice sorgente di questa versione privata è fornito separatamente.\nhttps://github.com/comadrejarottingitself/Manga3DS";
  return common+"Codigo heredado: GNU GPL v2 o posterior. Aplicacion combinada: GNU AGPL v3 o posterior.\nSe distribuye sin garantia. Se permite redistribuir la obra bajo los terminos de la licencia.\nLos textos completos y avisos estan disponibles en este menu. El codigo correspondiente a esta compilacion privada se entrega por separado.\nhttps://github.com/comadrejarottingitself/Manga3DS";
 }
 static bool nvLegalRead(const char *filename,std::string&out){
@@ -25,14 +28,14 @@ static void nvLegalPage(const std::string &doc,const std::vector<std::string>&li
  using namespace nocturne_legal;
  Canvas t(GFX_TOP),b(GFX_BOTTOM);if(!t.ready()||!b.ready())return;
  t.rect(0,0,400,240,nvInk);nvSystem(t);
- const NV::Point stripe[]={{0,36},{400,36},{400,47},{0,54}};NV::polygon(t,stripe,nvCar);
+ const NV::Point stripe[]={{0,36},{400,36},{400,47},{0,54}};NV::polygon(t,stripe,nvCar());
  t.type(12,37,tr("Licencias de terceros"),nvIvory,NFont::ui11,390);
  t.type(12,56,nvFit(doc,NFont::action13,375),nvIvory,NFont::action13,390);
  const int first=page*PageLines;
  for(int i=0;i<TopLines&&first+i<(int)lines.size();++i)t.type(12,76+i*13,lines[first+i],nvIvory,NFont::ui11,388);
  nvBase(b);nvHeader(b,tr("Licencias"),to_string(page+1)+" / "+to_string(pageCount(lines.size())),34);
  for(int i=0;i<BottomLines&&first+TopLines+i<(int)lines.size();++i)b.type(8,40+i*15,lines[first+TopLines+i],nvIvory,NFont::ui11,312);
- b.rect(8,195,304,1,nvCar);
+ b.rect(8,195,304,1,nvCar());
  nvAngledButton(b,5,205,98,28,tr("L Anterior"),page>0,NFont::status10);
  nvAngledButton(b,111,205,98,28,tr("B Indice"),true,NFont::status10);
  nvAngledButton(b,217,205,98,28,tr("A Siguiente"),page+1<pageCount(lines.size()),NFont::status10);

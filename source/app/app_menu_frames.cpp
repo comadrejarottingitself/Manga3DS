@@ -1,3 +1,4 @@
+#include "reader/manga_reader_copy.h"
 /*
     3dslibris - app_menu_frames.cpp
     Extracted from app.cpp. Holds per-frame entry points for the modal
@@ -749,7 +750,7 @@ void App::RunBookInfoFrame(const FrameInput &input)
     return;
   }
 
-  if (keys == 0 && !ts->HasDirtyScreens())
+  if (keys == 0 && !nav_.book_info_dirty && !ts->HasDirtyScreens())
     return;
 
   if ((keys & key.x) && reader_state_.bookcurrent)
@@ -771,6 +772,8 @@ void App::RunBookInfoFrame(const FrameInput &input)
     description_page_lines = 1;
 
   Book *book = reader_state_.bookcurrent;
+  const bool cbz=book && book->IsCbz();
+  auto loc=[&](const char*key){return m3::readercopy::Current(cbz,key);};
   std::vector<StyledRenderLine> wrapped_desc_lines;
   int description_pages = 1;
   if (book) {
@@ -808,7 +811,7 @@ void App::RunBookInfoFrame(const FrameInput &input)
       const char *label;
       std::string value;
     };
-    std::string reading_status = "not started", reading_time = "-",
+    std::string reading_status = loc("not started"), reading_time = "-",
                 reading_sessions = "-", reading_pages = "-";
     {
       const reading_stats::BookStats *st = ReadingStats().Find(
@@ -817,9 +820,9 @@ void App::RunBookInfoFrame(const FrameInput &input)
         char buf[32];
         if (st->finished) {
           reading_stats::FormatDate(st->finished_at, buf, sizeof(buf));
-          reading_status = std::string("finished ") + buf;
+          reading_status = std::string(loc("finished ")) + buf;
         } else if (st->progress_permille > 0) {
-          snprintf(buf, sizeof(buf), "%u%% read",
+          snprintf(buf, sizeof(buf), loc("%u%% read"),
                    (unsigned)(st->progress_permille / 10));
           reading_status = buf;
         }
@@ -832,26 +835,26 @@ void App::RunBookInfoFrame(const FrameInput &input)
       }
     }
     const std::string title =
-        (book->GetTitle() && book->GetTitle()[0]) ? book->GetTitle() : "(untitled)";
+        (book->GetTitle() && book->GetTitle()[0]) ? book->GetTitle() : loc("(untitled)");
     const std::string author =
-        (!book->GetAuthor().empty()) ? book->GetAuthor() : "(unknown)";
+        (!book->GetAuthor().empty()) ? book->GetAuthor() : loc("(unknown)");
     const InfoLine group_lines[2][9] = {
-        {{"title", title},
-         {"author", author},
-         {"series", book->GetSeries()},
-         {"language", book->GetLanguage()},
-         {"format", FormatLabel(book->format)},
-         {"page", pos},
-         {"pages", pages},
-         {"chapters", chapters},
-         {"last read", FormatTimestampLabel(book->GetLastOpenedTime())}},
-        {{"status", reading_status},
-         {"time read", reading_time},
-         {"sessions", reading_sessions},
-         {"pages read", reading_pages},
-         {"publisher", book->GetPublisher()},
-         {"published", book->GetPublished()},
-         {"subjects", book->GetSubjects()},
+        {{loc("title"), title},
+         {loc("author"), author},
+         {loc("series"), book->GetSeries()},
+         {loc("language"), book->GetLanguage()},
+         {loc("format"), FormatLabel(book->format)},
+         {loc("page"), pos},
+         {loc("pages"), pages},
+         {loc("chapters"), chapters},
+         {loc("last read"), FormatTimestampLabel(book->GetLastOpenedTime())}},
+        {{loc("status"), reading_status},
+         {loc("time read"), reading_time},
+         {loc("sessions"), reading_sessions},
+         {loc("pages read"), reading_pages},
+         {loc("publisher"), book->GetPublisher()},
+         {loc("published"), book->GetPublished()},
+         {loc("subjects"), book->GetSubjects()},
          {NULL, ""}}};
     for (int g = 0; g < 2; g++) {
       for (int i = 0; i < 9 && group_lines[g][i].label; i++) {
@@ -922,7 +925,7 @@ void App::RunBookInfoFrame(const FrameInput &input)
 
   int y = header_y;
   ts->SetPen(8, y);
-  ts->PrintString("book information");
+  ts->PrintString(loc("book information"));
   y = body_start_y;
 
   if (!book)
@@ -963,7 +966,7 @@ void App::RunBookInfoFrame(const FrameInput &input)
         end_line = wrapped_desc_lines.size();
 
       ts->SetPen(desc_x, y);
-      ts->PrintString("description");
+      ts->PrintString(loc("description"));
       y += row_h;
       for (size_t i = start_line; i < end_line && y < footer_y; i++) {
         ts->SetPen(desc_x, y);
@@ -978,16 +981,23 @@ void App::RunBookInfoFrame(const FrameInput &input)
 
   ts->SetPen(8, footer_text_y);
   char pager[48];
-  snprintf(pager, sizeof(pager), "page %d/%d    X: toggle finished",
+  snprintf(pager, sizeof(pager), loc("page %d/%d    X: toggle finished"),
            (int)nav_.book_info_page + 1, kBookInfoPageCount);
   ts->PrintString(pager);
 
-  buttonback.DrawNocturne(ts->screenright,false);
+  auto footer=[&](Button &b,const char*key){
+    const std::string previous=b.GetLabel();
+    b.Label(loc(key));
+    b.DrawNocturne(ts->screenright,false);
+    b.Label(previous.c_str()); // shared legacy buttons keep their old label
+  };
+  footer(buttonback,"back");
   if (nav_.book_info_page > 0)
-    buttonprev.DrawNocturne(ts->screenright,false);
+    footer(buttonprev,"prev");
   if (nav_.book_info_page + 1 < kBookInfoPageCount)
-    buttonnext.DrawNocturne(ts->screenright,false);
+    footer(buttonnext,"next");
 
   nocturne_legacy::end(ts.get());
   ts->SetStyle(saved_style);
+  nav_.book_info_dirty = false;
 }

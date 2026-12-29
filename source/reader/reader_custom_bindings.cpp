@@ -6,14 +6,14 @@ namespace reader_custom_bindings {
 using m3::locale::Lang;
 
 static Lang LabelLang(int lang) {
-  return lang == 2 ? Lang::Ru : lang == 1 ? Lang::En : Lang::Es;
+  return lang == 5 ? Lang::It : lang == 3 ? Lang::Fr : lang == 4 ? Lang::PtBr : lang == 2 ? Lang::Ru : lang == 1 ? Lang::En : Lang::Es;
 }
 
 static const char *T(int lang, const char *es) {
   return m3::locale::TranslateCStr(LabelLang(lang), es);
 }
 
-// lang: 0 = Spanish, 1 = English, 2 = Russian.
+// lang: 0 = Spanish, 1 = English, 2 = Russian, 3 = French, 4 = Brazilian Portuguese, 5 = Italian.
 const char *ActionLabel(CustomReaderAction action, int lang) {
   switch (action) {
   case CustomReaderAction::PAGE_NEXT:

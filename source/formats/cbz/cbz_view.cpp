@@ -1,3 +1,4 @@
+#include "reader/manga_reader_copy.h"
 #include "manga_progress.h"
 #include "manga_reader_options.h"
 #include "manga_audit19.h"
@@ -28,6 +29,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <new>
 
 namespace {
 
@@ -181,10 +183,10 @@ void DrawCbzLoadFailure(Book *book, Text *ts, int page_index,
   ts->SetScreen(ts->screenleft);
   ts->ClearScreen();
   ts->SetPen(14, 28);
-  ts->PrintString(djvu ? "DjVu page unavailable" : "CBZ page unavailable");
+  ts->PrintString(djvu ? "DjVu page unavailable" : m3::readercopy::Current(true,"CBZ page unavailable"));
   ts->SetPen(14, 52);
   char page_msg[48];
-  snprintf(page_msg, sizeof(page_msg), "page %d", page_index + 1);
+  snprintf(page_msg, sizeof(page_msg), m3::readercopy::Current(!djvu,"page %d"), page_index + 1);
   ts->PrintString(page_msg);
 
   ts->SetScreen(ts->screenright);
@@ -193,12 +195,12 @@ void DrawCbzLoadFailure(Book *book, Text *ts, int page_index,
   else
     ts->MarkScreenDirty(ts->screenright);
   ts->SetPen(12, 28);
-  ts->PrintString("image decode failed");
+  ts->PrintString(m3::readercopy::Current(!djvu,"image decode failed"));
   ts->SetPen(12, 48);
-  ts->PrintString("use L/R or B to leave");
+  ts->PrintString(m3::readercopy::Current(!djvu,"use L/R or B to leave"));
   if (!reason.empty()) {
     ts->SetPen(12, 72);
-    ts->PrintString(reason.c_str());
+    ts->PrintString(m3::readercopy::Current(!djvu,reason.c_str()));
   }
 }
 
@@ -366,17 +368,38 @@ bool EnsureCbzSourceLoaded(Book::CbzState *cbz_state, int page_index,
     return false;
   }
   fixed_perf::Timer perf_read(&cbz_state->entries, page_index, zoom_index, "cbz.read_zip");
-  std::vector<unsigned char> bytes;
+  std::vector<unsigned char> archive_bytes;
+  manga_online::SharedBytes online_bytes;
+  const bool online = manga_online::IsVirtual(cbz_state->archive_path);
+  bool read_ok = true;
   // DjVu pages are decoded from the open document, not read from an archive.
-  if (!cbz_state->djvu &&
-      !cbz_state->archive_reader.Read(cbz_state->archive_path,
-                                cbz_state->entries[(size_t)page_index], &bytes,
-                                format_limits::kMaxCbzPageEntryBytes)) {
+  if (!cbz_state->djvu) {
+    const auto &entry=cbz_state->entries[(size_t)page_index];
+    if (online) {
+      // The decoded page and preview outlive the compressed bytes, but MuPDF
+      // releases its borrowed input before returning. Pin the immutable cache
+      // payload until then rather than allocating and copying it again.
+      // Keep at most one idle HTTPS connection per synchronous chapter.
+      if (!cbz_state->sync_online_connection) {
+        cbz_state->sync_online_connection=new(std::nothrow) manga_online::Connection;
+        if (cbz_state->sync_online_connection)
+          cbz_state->sync_online_connection->singleIdle=true;
+      }
+      read_ok=manga_online::ReadShared(entry,&online_bytes,
+          format_limits::kMaxCbzPageEntryBytes,nullptr,
+          cbz_state->sync_online_connection) && online_bytes;
+    } else {
+      read_ok=cbz_state->archive_reader.Read(cbz_state->archive_path,entry,
+          &archive_bytes,format_limits::kMaxCbzPageEntryBytes);
+    }
+  }
+  if (!read_ok) {
     perf_read.End(0);
-    cbz_state->last_error = GetLastCbzArchiveError();
+    cbz_state->last_error = online ? "Network or decode failed" : GetLastCbzArchiveError();
     cbz_state->failed_page = page_index;
     return false;
   }
+  const auto &bytes=online_bytes?*online_bytes:archive_bytes;
 
   perf_read.End(1, bytes.size());
   fixed_perf::Timer perf_decode(&cbz_state->entries, page_index, zoom_index, "cbz.decode");
@@ -405,7 +428,7 @@ bool EnsureCbzSourceLoaded(Book::CbzState *cbz_state, int page_index,
                 bytes, decode_zoom_index, decode_target_w, decode_target_h,
                 &decoded, &used_zoom_index,
                 &cbz_state->decode_context,
-                gpu_text && !manga_online::IsVirtual(cbz_state->archive_path) && debug_runtime::ForceSynchronousCbzDecode() ? &sink
+                gpu_text && !cbz_state->offline_cache_mode && !manga_online::IsVirtual(cbz_state->archive_path) && debug_runtime::ForceSynchronousCbzDecode() ? &sink
                                                                        : NULL, manga_online::IsVirtual(cbz_state->archive_path));
   if (audit19::logging23()) {
     const u64 decode_ms = decode_started_ms && osGetTime() >= decode_started_ms
@@ -425,11 +448,15 @@ bool EnsureCbzSourceLoaded(Book::CbzState *cbz_state, int page_index,
     return false;
   }
 
+  // No borrowed image references remain after the synchronous decoder.
+  const size_t compressed_bytes=bytes.size();
+  online_bytes.reset();
+  std::vector<unsigned char>().swap(archive_bytes);
   if(ink && !decoded.source_bitmap.pixels.empty()) {
     auto &b=decoded.source_bitmap;
     manga_detail::sharpen(b.pixels.data(),b.pixels.size(),b.width,b.height,ink);
   }
-  perf_decode.End(1, bytes.size(), decoded.source_bitmap.width, decoded.source_bitmap.height);
+  perf_decode.End(1, compressed_bytes, decoded.source_bitmap.width, decoded.source_bitmap.height);
   cbz_state->failed_page = -1;
   cbz_state->logged_failed_page = -1;
   cbz_state->last_error.clear();
@@ -950,27 +977,51 @@ bool BlitBookViewPage(Text *ts, u16 *screen, int width, int height,
   return false;
 }
 
-void DrawBookViewLoading(Text *ts, u16 *screen, int page, int count) {
+// Only temporary waiting surfaces use Nocturne's opening palette. Restore
+// the reader's actual theme before a ready bitmap or the next HUD is drawn.
+void DrawCbzWaitingScreens(Text *ts, Book::CbzState *s,
+                           bool top, bool bottom,
+                           const char *top_message, const char *bottom_message) {
+  ScopedTextRenderState saved(ts);
+  s->loading_placeholder = true;
+  ts->SetStyle(TEXT_STYLE_BROWSER);
+  ts->SetColorMode(1);
+  const auto draw = [&](u16 *screen, const char *message) {
+    ts->SetScreen(screen);
+    ts->ClearScreen();
+    if (message) {
+      ts->SetPen(14, 28);
+      ts->PrintString(message);
+    }
+  };
+  if (top) draw(ts->screenleft, top_message);
+  if (bottom) draw(ts->screenright, bottom_message);
+}
+
+void DrawBookViewLoading(Text *ts, Book::CbzState *s, u16 *screen,
+                         int page, int count) {
   char message[64];
-  snprintf(message, sizeof(message), "Cargando pagina %d / %d...", page + 1,
+  snprintf(message, sizeof(message), m3::readercopy::Current(true,"Loading page %d / %d..."), page + 1,
            count);
-  ts->SetScreen(screen);
-  ts->ClearScreen();
-  ts->SetPen(14, 28);
-  ts->PrintString(message);
+  DrawCbzWaitingScreens(ts, s, screen == ts->screenleft,
+                       screen == ts->screenright, message, message);
 }
 
 void DrawBookViewError(Text *ts, u16 *screen, int page, int count,
                        const std::string &reason) {
   char message[96];
-  snprintf(message, sizeof(message), "Error pagina %d / %d", page + 1, count);
+  snprintf(message, sizeof(message), m3::readercopy::Current(true,"Page error %d / %d"), page + 1, count);
   ts->SetScreen(screen);
   ts->ClearScreen();
   ts->SetPen(14, 28);
   ts->PrintString(message);
   if (!reason.empty()) {
     ts->SetPen(14, 46);
-    ts->PrintString(reason.substr(0, 60).c_str());
+    const char *translated=m3::readercopy::Current(true,reason.c_str());
+    // Known translations fit the screen; the unknown diagnostic retains the
+    // old raw detail and length cap. Never truncate a translated UTF-8 token.
+    if(translated==reason.c_str())ts->PrintString(reason.substr(0,60).c_str());
+    else ts->PrintString(translated);
   }
 }
 
@@ -1003,12 +1054,15 @@ void DrawCbzDualScreen(Book *book, Text *ts, Book::CbzState *s,
   bool source_ready = false;
   bool have_data = false;
   if (sync_path) {
-    have_data = EnsureCbzSourceLoaded(s, page_index, s->viewport.zoom_index, ts);
+    // Both slices need resident CPU pixels. Decoding into the single-top
+    // GPU texture would consume the raster, leaving only the low-res preview
+    // and forcing a second decode on subsequent frames. Keep one CPU bitmap.
+    have_data = EnsureCbzSourceLoaded(s, page_index, s->viewport.zoom_index, nullptr);
     source_ready = have_data && CbzSourceValid(s->current_source, page_index,
                                                s->viewport.zoom_index,
                                                target_w, target_h);
   } else {
-    have_data = EnsureCbzPreviewCache(s, page_index, ts);
+    have_data = EnsureCbzPreviewCache(s, page_index, nullptr);
   }
 
   const dual_screen_utils::Geometry geo = dual_screen_utils::ComputeGeometry(
@@ -1029,21 +1083,12 @@ void DrawCbzDualScreen(Book *book, Text *ts, Book::CbzState *s,
     }
     if (s->worker)
       PumpCbzPreloadWorker(s, page_index);
-    const ScopedTextRenderState loading_state(ts);
-    ts->SetStyle(TEXT_STYLE_BROWSER);
     char message[64];
-    snprintf(message, sizeof(message), "Cargando pagina %d / %d...",
+    snprintf(message, sizeof(message), m3::readercopy::Current(true,"Loading page %d / %d..."),
              page_index + 1, (int)s->page_count);
-    ts->SetScreen(ts->screenleft);
-    ts->ClearScreen();
-    ts->SetPen(14, 28);
-    ts->PrintString(message);
-    ts->SetScreen(ts->screenright);
-    ts->ClearScreen();
-    ts->SetPen(14, 28);
-    ts->PrintString(message);
+    DrawCbzWaitingScreens(ts, s, true, true, message, message);
     m3::passage15().zoom = s->viewport.zoom_index;
-    m3::shown12().shown(book->GetFileName(), page_index, s->page_count);
+    m3::shown12().shown(book->GetFileName(), page_index, s->page_count, false);
     return;
   }
 
@@ -1055,7 +1100,7 @@ void DrawCbzDualScreen(Book *book, Text *ts, Book::CbzState *s,
     DrawBookViewError(ts, ts->screenright, page_index, (int)s->page_count,
                       s->last_error);
     m3::passage15().zoom = s->viewport.zoom_index;
-    m3::shown12().shown(book->GetFileName(), page_index, s->page_count);
+    m3::shown12().shown(book->GetFileName(), page_index, s->page_count, false);
     return;
   }
 
@@ -1065,24 +1110,25 @@ void DrawCbzDualScreen(Book *book, Text *ts, Book::CbzState *s,
   const u16 *pixels = NULL;
   int bw = 0, bh = 0;
   bool from_source = false;
+  int bitmap_kind=0; // 0 unavailable, 1 CPU source, 2 interactive, 3 preview
   if (sync_path && source_ready) {
     pixels = s->current_source.bitmap.pixels.data();
     bw = s->current_source.bitmap.width;
     bh = s->current_source.bitmap.height;
-    from_source = true;
+    from_source = true;bitmap_kind=1;
   } else if (CbzPreviewCacheValid(s->current_interactive, page_index)) {
     pixels = s->current_interactive.pixels.data();
     bw = s->current_interactive.bitmap_width;
-    bh = s->current_interactive.bitmap_height;
+    bh = s->current_interactive.bitmap_height;bitmap_kind=2;
   } else if (source_ready) {
     pixels = s->current_source.bitmap.pixels.data();
     bw = s->current_source.bitmap.width;
     bh = s->current_source.bitmap.height;
-    from_source = true;
+    from_source = true;bitmap_kind=1;
   } else if (CbzPreviewCacheValid(s->current_preview, page_index)) {
     pixels = s->current_preview.pixels.data();
     bw = s->current_preview.bitmap_width;
-    bh = s->current_preview.bitmap_height;
+    bh = s->current_preview.bitmap_height;bitmap_kind=3;
   }
 
   dual_screen_utils::Slice slices[2];
@@ -1152,7 +1198,7 @@ void DrawCbzDualScreen(Book *book, Text *ts, Book::CbzState *s,
     PumpCbzPreloadWorker(s, page_index);
 
   m3::passage15().zoom = s->viewport.zoom_index;
-  m3::shown12().shown(book->GetFileName(), page_index, s->page_count);
+  m3::shown12().shown(book->GetFileName(), page_index, s->page_count, ready);
 
   const u64 draw_elapsed = draw_started && osGetTime() >= draw_started
                                ? osGetTime() - draw_started : 0;
@@ -1179,19 +1225,23 @@ void DrawCbzDualScreen(Book *book, Text *ts, Book::CbzState *s,
 
   if (s->dual_logged_page != page_index ||
       s->dual_logged_zoom != s->viewport.zoom_index ||
-      s->dual_logged_ready != ready) {
+      s->dual_logged_ready != ready || s->dual_logged_bitmap!=bitmap_kind ||
+      s->dual_logged_w!=bw || s->dual_logged_h!=bh) {
     s->dual_logged_page = page_index;
     s->dual_logged_zoom = s->viewport.zoom_index;
     s->dual_logged_ready = ready;
+    s->dual_logged_bitmap=bitmap_kind;s->dual_logged_w=bw;s->dual_logged_h=bh;
     audit19::readerLog(
         "r09_dual", page_index,
         "virtual=%dx%d top=%dx%d bottom=%dx%d zoom=%d slice_h=%d ready=%d "
-        "source=%d online=%d count=%d render_ms=%llu cache=%d",
+        "source=%d online=%d count=%d render_ms=%llu cache=%d bitmap=%d size=%dx%d used_zoom=%d requested=%d",
         geo.virtual_w, geo.virtual_h, s->target_top_width,
         s->target_top_height, s->target_bottom_width, s->target_bottom_height,
         s->viewport.zoom_index, geo.overlap, ready ? 1 : 0,
         from_source ? 1 : 0, online ? 1 : 0, (int)s->page_count,
-        (unsigned long long)draw_elapsed, s->promote_hit);
+        (unsigned long long)draw_elapsed, s->promote_hit,bitmap_kind,bw,bh,
+        from_source?s->current_source.zoom_index:s->current_interactive.zoom_index,
+        s->viewport.zoom_index);
     if (ready)
       audit19::memory("r09_dual", page_index);
   }
@@ -1214,7 +1264,13 @@ void DrawCbzBookView(Book *book, Text *ts, Book::CbzState *s, int page_index) {
 
   const u64 draw_started = audit19::logging23() ? osGetTime() : 0;
   s->promote_hit = -1;
-  EnsureCbzPreviewCache(s, pair.first, ts);
+  // Book View also presents in software. If switching from a single-screen
+  // GPU page, obtain CPU pixels once; keep the existing preview/partner path.
+  EnsureCbzPreviewCache(s, pair.first, nullptr);
+  if(debug_runtime::ForceSynchronousCbzDecode()&&!(s->worker&&manga_online::IsVirtual(s->archive_path)) &&
+     !CbzPreviewCacheValid(s->current_interactive,pair.first) &&
+     (s->current_source.page!=pair.first||s->current_source.bitmap.pixels.empty()))
+    EnsureCbzSourceLoaded(s,pair.first,s->viewport.zoom_index,nullptr);
 
   // Top page: prefer the full source bitmap, then the interactive cache.
   const bool top_interactive_valid =
@@ -1239,7 +1295,7 @@ void DrawCbzBookView(Book *book, Text *ts, Book::CbzState *s, int page_index) {
       DrawBookViewError(ts, ts->screenleft, pair.first, (int)s->page_count,
                         s->last_error);
     else
-      DrawBookViewLoading(ts, ts->screenleft, pair.first, (int)s->page_count);
+      DrawBookViewLoading(ts, s, ts->screenleft, pair.first, (int)s->page_count);
   }
 
   // Bottom page: reuse the resident prefetch slot. No second decoder and no
@@ -1271,7 +1327,7 @@ void DrawCbzBookView(Book *book, Text *ts, Book::CbzState *s, int page_index) {
         DrawBookViewError(ts, ts->screenright, pair.second,
                           (int)s->page_count, s->last_error);
       else
-        DrawBookViewLoading(ts, ts->screenright, pair.second,
+        DrawBookViewLoading(ts, s, ts->screenright, pair.second,
                             (int)s->page_count);
     }
   } else {
@@ -1344,9 +1400,9 @@ void Book::DrawCurrentCbzView(Text *ts) {
   if (!ts || !IsCbz() || !cbz_state)
     return;
 
+  cbz_state->loading_placeholder = false;
   if (cbz_state->page_count == 0)
     return;
-
   const bool measure_pan=cbz_state->viewport.interaction_active && audit19::logging23();
   const u64 pan_start=measure_pan?osGetTime():0;
   const bool wide = ts->IsWideTopScreenActive();
@@ -1407,6 +1463,9 @@ void Book::DrawCurrentCbzView(Text *ts) {
   if (dual_mode != cbz_state->dual_screen_active) {
     cbz_state->dual_screen_active = dual_mode;
     cbz_state->opening15 = false;
+    // Do not retain a GPU-only source / single-screen sample density when
+    // crossing the virtual-canvas mode boundary. Progress is untouched.
+    ResetCbzPageBitmap(&cbz_state->current_source);
     ResetCbzBitmapCache(&cbz_state->current_preview);
     ResetCbzBitmapCache(&cbz_state->current_interactive);
     ResetCbzAdjacentSlot(&cbz_state->prev_slot);
@@ -1419,6 +1478,7 @@ void Book::DrawCurrentCbzView(Text *ts) {
     cbz_state->preload_pending = false;
     cbz_state->dual_logged_page = -1;
     cbz_state->dual_logged_ready = false;
+    cbz_state->dual_logged_bitmap=-1;cbz_state->dual_logged_w=cbz_state->dual_logged_h=0;
     cbz_state->dual_wait_page = -1;
     cbz_state->dual_wait_ms = 0;
     cbz_state->promote_hit = -1;
@@ -1465,10 +1525,11 @@ void Book::DrawCurrentCbzView(Text *ts) {
       if(cbz_state->worker && !cbz_state->worker->job_submitted &&
          manga_online::IsVirtual(cbz_state->archive_path))
         PumpCbzPreloadWorker(cbz_state,page_index);
-      ScopedTextRenderState saved(ts);ts->SetStyle(TEXT_STYLE_BROWSER);
-      ts->SetScreen(ts->screenleft);ts->ClearScreen();ts->SetPen(14,28);char message[64];
-      snprintf(message,sizeof(message),"Cargando pagina %d / %d...",page_index+1,(int)cbz_state->page_count);
-      ts->PrintString(message);
+      char message[64];
+      snprintf(message,sizeof(message),m3::readercopy::Current(true,"Loading page %d / %d..."),page_index+1,(int)cbz_state->page_count);
+      // The lower screen's previous-page preview is stale until this page is
+      // decoded. Blank it in the same dark palette; ready draws restore it.
+      DrawCbzWaitingScreens(ts, cbz_state, true, true, message, nullptr);
       return;
     }
     IStatusReporter *reporter = GetStatusReporter();
@@ -1495,10 +1556,9 @@ void Book::DrawCurrentCbzView(Text *ts) {
     if(n>0&&m3::passage15().fast16)cbz_state->opening15=false;
     if(OpeningWait15(*cbz_state,page_index,n,osGetTime())){
       cbz_state->ready15=n;
-      ScopedTextRenderState saved(ts);ts->SetStyle(TEXT_STYLE_BROWSER);
-      ts->SetScreen(ts->screenleft);ts->ClearScreen();ts->SetPen(14,28);
-      char message[64];snprintf(message,sizeof(message),"Preparando paginas %d / %d",n,std::min(3,(int)cbz_state->page_count-page_index));
-      ts->PrintString(message);return;
+      char message[64];snprintf(message,sizeof(message),m3::readercopy::Current(true,"Preparing pages %d / %d"),n,std::min(3,(int)cbz_state->page_count-page_index));
+      DrawCbzWaitingScreens(ts, cbz_state, true, true, message, nullptr);
+      return;
     }
   }
   // The synchronous source includes an accepted lower-resolution memory

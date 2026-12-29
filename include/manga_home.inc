@@ -1,3 +1,5 @@
+#include "manga_settings_menu.h"
+#include "manga_updater_ui.inc"
 // Manga3DS browsing, based on the tab and shelf layout of Ani3DS (GPLv3).
 #include "manga_third_party_ui.inc"
 List results;
@@ -89,18 +91,35 @@ string reliableAlternateFor(const string&u){
  return "";
 }
 List groupReliable(const List&raw,map<string,string>&alts){
+ // Parse immutable URL facts once per row rebuild. Pair associations remain
+ // live because rememberAlternate may change them between iterations.
+ struct Fact { bool valid=false;char provider=0;Lang lang=Lang::Es;string key; };
+ vector<Fact> facts;facts.reserve(raw.size());
+ for(const auto&u:raw){
+  Fact f;f.valid=series(u,base(u));
+  if(f.valid){f.provider=providerOf(u);f.lang=locale::ProviderLang(f.provider);f.key=grp::SeriesKey(u);}
+  facts.push_back(std::move(f));
+ }
  // `alts` is a view-level map. Previous entries are kept additively: clearing
  // them dropped pairs that were still valid for the provider selector.
  List out;set<string>used;
  for(size_t i=0;i<raw.size();++i){
-  const string&u=raw[i];
+  const string&u=raw[i];const Fact& a=facts[i];
   if(used.count(u))continue;
   out.push_back(u);used.insert(u);
-  if(!starts(u,"https://")||!series(u,base(u)))continue;
-  string alt;int count=0;
-  for(size_t j=0;j<raw.size();++j){
-   if(j==i||used.count(raw[j]))continue;
-   if(isReliablePair(u,raw[j])){alt=raw[j];++count;}
+  if(!a.valid||!starts(u,"https://"))continue;
+  string alt;
+  auto it=unifiedAlternates.find(u);
+  // Original forward scan retained the last match; reverse scan can stop
+  // immediately at that same candidate. Neither scan mutates the map.
+  for(size_t j=raw.size();j>0;){
+   --j;const Fact& b=facts[j];const string&v=raw[j];
+   if(!b.valid||a.provider==b.provider||a.lang!=b.lang||used.count(v))continue;
+   if((!a.key.empty()&&a.key==b.key)||(it!=unifiedAlternates.end()&&it->second==v)){
+    alt=v;break;
+   }
+   auto jt=unifiedAlternates.find(v);
+   if(jt!=unifiedAlternates.end()&&jt->second==u){alt=v;break;}
   }
   if(!alt.empty()){used.insert(alt);alts[u]=alt;alts[alt]=u;rememberAlternate(u,alt);}
  }
@@ -215,13 +234,34 @@ string seriesKey(const string&u){
 string sourceKey20(const string&u){string k=seriesKey(u);return k.empty()?"":identity22(k);}
 List groupedHistory(const List&raw,map<string,string>&alternates){
  List out;set<string>used;alternates.clear();
- for(const auto &u:raw){
+ // Like the saved shelf, history only needs immutable URL facts once per
+ // rebuild. Keep both explicit alternate directions live, including if
+ // the caller's output map aliases the association map.
+ struct Fact { bool valid=false;char provider=0;Lang lang=Lang::Es;string key; };
+ vector<Fact> facts;facts.reserve(raw.size());
+ char firstProvider[6]={};bool seenProvider[6]={},multipleProviders[6]={};
+ for(const auto&u:raw){
+  Fact f;f.valid=series(u,base(u));
+  if(f.valid){f.provider=providerOf(u);f.lang=locale::ProviderLang(f.provider);f.key=grp::SeriesKey(u);
+   const unsigned lang=(unsigned)f.lang;if(lang<6){if(!seenProvider[lang]){seenProvider[lang]=true;firstProvider[lang]=f.provider;}else if(firstProvider[lang]!=f.provider)multipleProviders[lang]=true;}}
+  facts.push_back(std::move(f));
+ }
+ for(size_t i=0;i<raw.size();++i){
+  const string&u=raw[i];const Fact&a=facts[i];
   if(used.count(u))continue;
   used.insert(u);
-  string alt;int count=0;
-  for(const auto &v:raw){
-   if(v==u||used.count(v))continue;
-   if(isReliablePair(u,v)){alt=v;++count;}
+  string alt;
+  if(a.valid&&((unsigned)a.lang>=6||multipleProviders[(unsigned)a.lang])){
+   const auto it=unifiedAlternates.find(u);
+   // Original forward scan retained the last match. Reverse order makes
+   // the same choice without parsing every pair or scanning earlier hits.
+   for(size_t j=raw.size();j>0;){
+    --j;const Fact&b=facts[j];const string&v=raw[j];
+    if(!b.valid||a.provider==b.provider||a.lang!=b.lang||used.count(v))continue;
+    if((!a.key.empty()&&a.key==b.key)||(it!=unifiedAlternates.end()&&it->second==v)){alt=v;break;}
+    auto jt=unifiedAlternates.find(v);
+    if(jt!=unifiedAlternates.end()&&jt->second==u){alt=v;break;}
+   }
   }
   out.push_back(u);
   if(!alt.empty()){used.insert(alt);alternates[u]=alt;alternates[alt]=u;}
@@ -235,7 +275,24 @@ bool validDirect(const string&u,const List&mark){
 }
 int match12(const string &u,const List&chapters,const List&mark){
  if(mark.size()<2||mark[0]!=u)return -1;
- for(size_t i=0;i<chapters.size();++i)if(filename(u,chapters[i])==mark[1])return i;
+ // Every exact filename ends in the same case-sensitive provider/hash
+ // suffix (15 bytes). Use it as a cheap rejection filter; hash collisions
+ // still require full filename equality, and the first exact match wins.
+ const string &file=mark[1];
+ if(file.size()>=15){
+  const size_t at=file.size()-15;
+  if(file[at]==' '&&file[at+1]==providerLog(providerOf(u))&&file[at+2]=='-'&&file.compare(at+11,4,".cbz")==0){
+   unsigned wanted=0;bool valid=true;
+   for(size_t k=at+3;k<at+11;++k){
+    const char c=file[k];
+    if(c>='0'&&c<='9')wanted=(wanted<<4)|(unsigned)(c-'0');
+    else if(c>='a'&&c<='f')wanted=(wanted<<4)|(unsigned)(c-'a'+10);
+    else {valid=false;break;}
+   }
+   if(valid)for(size_t i=0;i<chapters.size();++i)
+    if(filenameHash(chapters[i])==wanted&&filename(u,chapters[i])==file)return i;
+  }
+ }
  auto start=mark[1].rfind(" - "),end=mark[1].rfind(' ');
  if(start==string::npos||end<=start+3||end==string::npos)return -1;
  string number=mark[1].substr(start+3,end-start-3);
@@ -258,10 +315,68 @@ List history12(map<string,string>&alternates,map<string,string>&locals){
  localLabels=locals;progressLabels.clear();return groupedHistory(view,alternates);
 }
 int cursor[5]={},shelf=0;
-string menu(){
+// Reader-to-grid navigation: open Resume exactly as before (single chapter,
+// no index/network round-trip). On returning, restore only an exact chapter
+// identity from the previous in-memory grid, a validated disk index, or the
+// same provider's bounded fresh index. Never reset a bookmark or switch source.
+static void restoreResumeGrid(const string& returnFile){
+ if(!manga_reader::options().returning)return;
+ // For legacy locally downloaded chapters without a bound index, recover
+ // the exact provider/chapter from the stored reference. A standalone CBZ
+ // or ambiguous association must not inherit another series' grid.
+ if(!legacyParent15.empty()){
+  const string parent=legacyParent15;
+  const auto ref=load("ref"+idof(returnFile));
+  session.chapters.clear();session.direct=session.single=session.returnHome=false;
+  if(ref.size()!=2||ref[0]!=parent||!validDirect(parent,{parent,returnFile,ref[1]}))return;
+  session.parent=parent;session.chapters={ref[1]};session.pos=0;session.single=true;legacyParent15.clear();
+ }
+ if(session.direct||session.chapters.empty()||
+    session.pos<0||session.pos>=(int)session.chapters.size())return;
+ if(!session.single){session.returnHome=false;return;}
+ const string parent=session.parent,here=session.chapters[session.pos];
+ if(!series(parent,base(parent)))return;
+ auto restore=[&](List &items){
+   auto it=find(items.begin(),items.end(),here);
+   if(it==items.end())return false;
+   session.pos=int(it-items.begin());
+   session.chapters=move(items);session.single=false;session.returnHome=false;
+   return true;
+ };
+ if(session.recentFullParent==parent&&restore(session.recentFullIndex)){
+  session.recentFullParent.clear();return;
+ }
+ const auto disk=load("index15"+idof(parent));
+ if(disk.size()>1&&disk.front()==parent){
+  List validated;validated.reserve(disk.size()-1);
+  bool ok=true;
+  for(size_t i=1;i<disk.size();++i){
+   const auto& url=disk[i];
+   if(url.find_first_of("'\\\"")!=string::npos||url.find("..")!=string::npos){ok=false;break;}
+   const auto parsed=links("<a href='"+url+"'>",base(parent),parent);
+   if(parsed.size()!=1||parsed.front()!=url){ok=false;break;}
+   validated.push_back(url);
+  }
+  if(ok&&restore(validated))return;
+ }
+ // No cached list: show cancelable progress first, flush the already
+ // deferred return bookmark, then use a bounded same-provider lookup.
+ display("Buscando capitulos",{},0,"B  Cancelar",titleOf(parent));
+ manga_reader::options().finishReturn();
+ Network net;string html;cancel=false;
+ const u64 deadline=osGetTime()+6000;
+ if(net.get(parent,html,"",nullptr,6L,deadline)&&!cancel&&!stop){
+  auto fresh=fetchChapters(net,parent,html,deadline,6L);
+  if(!cancel&&!stop&&!fresh.empty())restore(fresh);
+ }
+ cancel=false; // an optional catalog failure returns safely to the old menu
+}
+string menu(const string&returnFile){
+ const bool wasReturning=manga_reader::options().returning!=0;
  initLocale();
  if(stop||!localeReady)return ""; // defer/exit setup safely, never browse using unconfirmed defaults
  loadSavedAlternates();
+ restoreResumeGrid(returnFile);
  // Return directly to the chapter grid before scanning the library.
  if(!session.chapters.empty() && !session.direct){
    Network chaptersNet;
@@ -276,13 +391,14 @@ string menu(){
  if(feedK.empty())for(auto &u:load("feedK"))if(series(u,K))feedK.push_back(u);
  if(feedR.empty())for(auto &u:load("feedR"))if(series(u,RSITE))feedR.push_back(u);
  if(feedM.empty())for(auto &u:load("feedM"))if(series(u,MSITE))feedM.push_back(u);
- if(!manga_reader::options().returning)remove(path("download.part").c_str());
+ if(!wasReturning)remove(path("download.part").c_str());
  hidSetRepeatParameters(20,5);
  bool dirty=true,rowsDirty=true,settingsDirty=true;set<string> repaired;
  map<string,string> alternates,locals;
    List hist=history12(alternates,locals),saved=load("saved"),files=local();
  vector<List> rows;List heads;
- enum class Setting { Rotation, Controls, Quality, Sharp, Engine, Model, Provider, ContentLanguage, Language, Saved, Diagnostics, Logs, Tutorial, Licenses, Exit };
+ using Setting=manga_settings_menu::Setting;
+ manga_settings_menu::State settingsMenu;
  List settings;vector<Setting> actions;
  int motionTab=-1,motionSelection=-1,motionShelf=-1;
  for(auto &kv:alternates)unifiedAlternates[kv.first]=kv.second;
@@ -323,6 +439,8 @@ string menu(){
   }
   shelf=min(shelf,(int)rows.size()-1);
   auto &opt=manga_reader::options();
+  // Every entry to Settings from another tab begins at the category list.
+  if(tab!=4&&settingsMenu.Back(cursor[4]))settingsDirty=true;
   if(settingsDirty){
    settings.clear();actions.clear();
    const reading_mode_utils::Mode readingMode=reading_mode_utils::Current(
@@ -330,7 +448,13 @@ string menu(){
    const char *readingLabel=readingMode==reading_mode_utils::MODE_HORIZONTAL?"Horizontal":
        readingMode==reading_mode_utils::MODE_BOOK_VIEW?"Modo libro":
        readingMode==reading_mode_utils::MODE_DUAL_SCREEN?"Doble pantalla":"Normal";
-   auto add=[&](Setting action,string label){actions.push_back(action);settings.push_back(label);};
+   auto add=[&](Setting action,string label){
+    if(manga_settings_menu::GroupOf(action)==settingsMenu.page){actions.push_back(action);settings.push_back(label);}
+   };
+   add(Setting::ReadingGroup,"Lectura");
+   add(Setting::InterfaceGroup,"Interfaz");
+   add(Setting::ContentGroup,"Contenido");
+   add(Setting::SystemGroup,"Sistema");
    add(Setting::Rotation,tr("Lectura / ")+tr(readingLabel));
    add(Setting::Controls,tr("Controles personalizados"));
    string quality=opt.profile==0?tr("Auto "):opt.profile==1?tr("Eco "):"";
@@ -340,6 +464,8 @@ string menu(){
        (opt.strength()==0?"OFF":opt.strength()==1?tr("Suave"):tr("Alta")));
    if(opt.known())add(Setting::Engine,tr("En linea / ")+
      (opt.gpuFault?tr("CPU (fallback)"):opt.gpuAuto && opt.profile!=1?tr("GPU Auto"):"CPU"));
+   add(Setting::Motion,tr("Animaciones")+ " / "+tr(nvMotionMode==0?"Automatica":nvMotionMode==1?"Completas":nvMotionMode==2?"Reducidas":"Desactivadas"));
+   add(Setting::Theme,tr("Tema")+" / "+tr(nocturne_theme::Label(nocturne_theme::Current())));
    add(Setting::Model,string(opt.name())+(opt.last_output?tr(" / Ultima ")+to_string(opt.last_output):""));
    {
     const List bases=locale::ProvidersFor(contentLanguage);
@@ -348,13 +474,13 @@ string menu(){
     if(pref!='A'&&pref!=0)for(const auto &b:bases)if(providerOf(b)==pref)sourceName=providerLabel(b);
     add(Setting::Provider,"Fuente   /   "+sourceName);
    }
-   add(Setting::ContentLanguage,"Idioma del contenido / Content language");
-   add(Setting::Language,"Idioma / Language");
-   add(Setting::Saved,"Abrir guardados");
+   add(Setting::ContentLanguage,"Idioma de lectura");
+   add(Setting::Language,"Idioma de interfaz");
    add(Setting::Diagnostics,"Comprobar fuentes");
    add(Setting::Logs,string("Logs de prueba   /   ")+(audit19::logging23()?"ON":"OFF"));
    add(Setting::Tutorial,"Repetir tutorial");
    add(Setting::Licenses,"Licencias de terceros");
+   add(Setting::Update,"Buscar actualizaciones");
    add(Setting::Exit,"Salir de Manga3DS");
    settingsDirty=false;
   }
@@ -363,6 +489,9 @@ string menu(){
   int first=tab==4?max(0,p-4):tab==0?max(0,p-3):p/4*4;
   bool refresh=false;
   int warm=first+4;u64 idleSince=osGetTime();
+  // All navigation/library mutations leave this inner loop. Search may
+  // update providers in place; clear before synchronizing its results.
+  PaintAlternateMemo paintAlt;
   while(!stop&&aptMainLoop()){
    persistPollMain();
    if(usr.active){
@@ -370,6 +499,7 @@ string menu(){
     bool fin=false;
     bool ch=usr.poll(net,fin);
     if(ch||fin){
+     paintAlt.Clear();
      map<string,string> viewAlts;int sel=cursor[1];
      bool sy=suni::SyncGridView(usr.state,results,viewAlts,images,coverFallback,sel,usr.anchorId);
      for(const auto&e:usr.state.Entries())for(const auto&it:e.items)nvStoreMeta(it.url,it.title,it.author);
@@ -399,26 +529,30 @@ string menu(){
     string item=v.empty()?"":v[p];
     string desc=tab==4?item:tab==0?heads[shelf]:tab==1?"Resultados":tab==2?"Historial":"Descargas";
     if(item.empty())desc=tab==1?"X  Buscar manga":"Sin capitulos";
-    string hint=tab==4?"A Cambiar   B Inicio   START Salir":tab==3?"Y Eliminar   A Abrir   L/R Pestanas":historyTab?"A Continuar   Y Capitulos   B Atras":"L/R Pestanas   X Buscar   A Abrir   B Atras";
-    string action=tab==4?"A Cambiar":historyTab?"A Continuar":item.empty()?"X Buscar manga":"A Abrir";
-    info(tab==4?nvLastHero:item=="Buscar manga"?"":item,desc,hint,action);
+    string hint=tab==4?(settingsMenu.IsRoot()?"A Abrir   B Inicio   START Salir":"A Cambiar   B Volver"):tab==3?"Y Eliminar   A Abrir   L/R Pestanas":historyTab?"A Continuar   Y Capitulos   B Atras":"L/R Pestanas   X Buscar   A Abrir   B Atras";
+    string action=tab==4?(settingsMenu.IsRoot()?"A Abrir":"A Cambiar"):historyTab?"A Continuar":item.empty()?"X Buscar manga":"A Abrir";
+    info(tab==4?nvLastHero:item=="Buscar manga"?"":item,desc,hint,action,"",-1,&paintAlt);
     Canvas b(GFX_BOTTOM);
-    nvDrawMain(b,v,p,first,heads,shelf,usr.active,query,tr(hint));
+    nvDrawMain(b,v,p,first,heads,shelf,usr.active,query,tr(hint),tab==4&&!settingsMenu.IsRoot()?manga_settings_menu::Label(settingsMenu.page):nullptr);
     nvFinishVisible();nvRecordUiPaint(tab,nvPaintStart);present();loader.painted();dirty=false;
    }
    gspWaitForVBlank();hidScanInput();u32 k=hidKeysDown(),r=k|hidKeysDownRepeat();
    if(tab==3&&!v.empty()&&(k&KEY_TOUCH)){touchPosition t;hidTouchRead(&t);if(V4Layout::deleteAt(t.px,t.py))k|=KEY_Y;}
-   if(k&KEY_START){
-    if(usr.active){usr.cancel();usr.finishLog();}
-    return "";
+   if(nvExitPressed(k)){
+    if(nvConfirmExit()){
+     if(usr.active){usr.cancel();usr.finishLog();}
+     return "";
+    }
+    dirty=true;continue;
    }
    if(k&KEY_B){
+    if(tab==4&&settingsMenu.Back(p)){settingsDirty=true;dirty=true;nvStart(V4Fx::Back);break;}
     if(usr.active&&tab==1){
      usr.cancel();usr.finishLog();persistAlternates();
      if(usPrevValid){results=usPrevResults;cursor[1]=usPrevSel;tab=usPrevTab;}
      dirty=true;break;
     }
-    if(tab==0)return "";tab=0;motionTab=tab;motionSelection=cursor[0];motionShelf=shelf;nvStart(V4Fx::Back);dirty=true;break;
+    if(tab==0){if(nvConfirmExit())return "";dirty=true;continue;}tab=0;motionTab=tab;motionSelection=cursor[0];motionShelf=shelf;nvStart(V4Fx::Back);dirty=true;break;
    }
    if(k&(KEY_L|KEY_R)){tab=(tab+((k&KEY_R)?1:4))%5;dirty=true;break;}
    if(tab==3&&(k&KEY_Y)&&!v.empty()){
@@ -477,7 +611,11 @@ string menu(){
    if(k&KEY_TOUCH){
     touchPosition t;hidTouchRead(&t);int x=t.px,y=t.py,n=-1;
     int nt=V4Layout::navAt(x,y);
-    if(nt>=0){if(nt!=tab){tab=nt;dirty=true;}break;}
+    if(nt>=0){
+     if(nt==4&&tab==4&&settingsMenu.Back(p)){settingsDirty=true;dirty=true;nvStart(V4Fx::Back);}
+     else if(nt!=tab){tab=nt;dirty=true;}
+     break;
+    }
     if(tab==0){
      int f=nvFilterHit(heads,x,y);
      if(f>=0){if(f!=shelf){shelf=f;p=0;dirty=true;}break;}
@@ -488,6 +626,7 @@ string menu(){
      if(y>=42&&y<66)search=true;
      else{int i=V4Layout::gridAt(x,y);if(i>=0)n=first+i;}
     }else if(tab==4){
+     if(!settingsMenu.IsRoot()&&manga_settings_menu::BackHit(x,y)&&settingsMenu.Back(p)){settingsDirty=true;dirty=true;nvStart(V4Fx::Back);break;}
      int i=V4Layout::listAt(y,true);
      if(i>=0&&i<5)n=first+i;
     }else{
@@ -516,6 +655,7 @@ string menu(){
     dirty=true;loader.clear();if(grid)gridCancel18();
     if(tab==4){
      const auto action=actions[p];
+     if(settingsMenu.Enter(action,p)){settingsDirty=true;dirty=true;nvStart(V4Fx::Focus);break;}
      if(action==Setting::Rotation){
       const reading_mode_utils::Mode current=reading_mode_utils::Current(
           orientation_utils::IsLandscape(opt.orientation),opt.book_view,opt.dual_screen);
@@ -538,6 +678,28 @@ string menu(){
       }
       break;
      }
+     if(action==Setting::Motion){
+       int choice=nvMotionMode;
+       const int picked=pick("Animaciones",{tr("Automatica"),tr("Completas"),tr("Reducidas"),tr("Desactivadas")},choice,"A  Elegir    B  Atras");
+       if(picked>=0&&picked<4&&picked!=nvMotionMode){
+         if(save("nocturneMotion",{to_string(picked)})){
+           nvMotionMode=picked;v4anim=V4Animation();nvBackdrop.reset();nvBgUntil=0;settingsDirty=true;dirty=true;
+         }else notice("Error de escritura");
+       }
+       break;
+     }
+     if(action==Setting::Theme){
+       List themes;for(int i=0;i<nocturne_theme::Count;++i)themes.push_back(tr(nocturne_theme::Label(i)));
+       int choice=nocturne_theme::Current();
+       const int picked=pick("Tema",themes,choice,"A  Elegir    B  Atras");
+       if(nocturne_theme::Valid(picked)&&picked!=nocturne_theme::Current()){
+         // Persist first, so a failed write cannot leave UI and SD disagreeing.
+         if(save("nocturneTheme",{to_string(picked)})){
+           nocturne_theme::Set(picked);v4anim=V4Animation();nvBackdrop.reset();nvBgUntil=0;settingsDirty=true;dirty=true;
+         }else notice("Error de escritura");
+       }
+       break;
+     }
      if(action==Setting::Model){notice("SS: supermuestreo. HD: 800 x 240.");break;}
      if(action==Setting::Engine){
        if(opt.profile==1){notice("Eco usa CPU");break;}
@@ -558,12 +720,13 @@ string menu(){
      }
      if(action==Setting::Tutorial){loader.clear();nvReplayTour(true);dirty=true;break;}
      if(action==Setting::Licenses){loader.clear();nvShowThirdPartyLicenses();dirty=true;break;}
-     if(action==Setting::Exit)return "";
+     if(action==Setting::Update){prediction17.reset();loader.clear();nvUpdateManga3DS();dirty=true;break;}
+     if(action==Setting::Exit){if(nvConfirmExit())return "";dirty=true;break;}
      if(action==Setting::Language){chooseLanguage(false);settingsDirty=true;rowsDirty=true;break;}
      if(action==Setting::ContentLanguage){
-       List opts={"Espanol  (LeerCapitulo, InManga)","English  (MangaKatana, MangaPill)","Ruso  (ReManga, MangaLib)"};
+       List opts=onboarding::contentOptions();
        int pos=contentLanguage==Lang::En?1:contentLanguage==Lang::Ru?2:0;
-       int selected=pick("Idioma del contenido / Content language",opts,pos,"A  OK");
+       int selected=pick("Idioma de lectura",opts,pos,"A  Elegir    B  Atras");
        if(selected>=0){
         const Lang next=selected==2?Lang::Ru:selected==1?Lang::En:Lang::Es;
         if(next!=contentLanguage){
@@ -593,7 +756,7 @@ string menu(){
        for(const auto &b:bases)opts.push_back(providerLabel(b));
        const char pref=contentPreferred();
        int cur=0;if(pref!='A'&&pref!=0){for(size_t i=0;i<bases.size();++i)if(providerOf(bases[i])==pref)cur=(int)i+1;}
-       int selected=pick("Fuente / Source",opts,cur,"A  Elegir    B  Atras");
+       int selected=pick("Fuente",opts,cur,"A  Elegir    B  Atras");
        if(selected>=0){
         const char chosen=selected==0?'A':providerOf(bases[(size_t)min(selected-1,(int)bases.size()-1)]);
         if(!save(locale::PrefKey(contentLanguage),{chosen=='A'?string("auto"):string(1,chosen)}))
@@ -608,10 +771,6 @@ string menu(){
        else{audit19::toggle23();manga_net::Reset();audit19::sessionInfo();audit19::flushAll();}
        settingsDirty=true;
        break;}
-     if(action==Setting::Saved){
-      if(saved.empty())notice("Pulsa X en Capitulos para guardar una serie.");
-      else{tab=0;shelf=hist.empty()?0:1;cursor[0]=0;}
-     }
      break;
     }
     string u=v[p];

@@ -2,7 +2,7 @@
 // real draw and geometry helper implementations are included verbatim.
 struct Menu { virtual u16 GetPageCount() const { return 1; } };
 struct PagedListMenu : Menu {
-  Text *ts;std::string header_title;std::vector<Button*> buttons;std::vector<u16> page_sizes;
+  Text *ts;Book cbz;Book *current_book_=nullptr;std::string header_title;std::vector<Button*> buttons;std::vector<u16> page_sizes;
   Button prev,prefs,next;Button *buttonprev=&prev,*buttonprefs=&prefs,*buttonnext=&next;
   u16 page=0,selected=1,pagesize=7;bool dirty=true;
   PagedListMenu(Text&t,const std::string&title):ts(&t),header_title(title),prev(&t),prefs(&t),next(&t){}
@@ -56,6 +56,11 @@ static void captureList(const std::string&out){
     m.Draw();assert(!m.dirty&&!t.text_color_override);save(t,out+"/legacy-index-page1.ppm");
     m.page=1;m.selected=m.GetPageStart(m.page);m.dirty=true;m.Draw();assert(!m.dirty);save(t,out+"/legacy-index-page2.ppm");
   }
+  for(auto lang:m3::locale::AvailableUiLanguages()){
+    m3::fixture_lang=lang;t.Reset();PagedListMenu m(t,m3::readercopy::Current(true,"index (approx)"));m.current_book_=&m.cbz;
+    rowsForList(m,{{"Chapter 01","page 1"},{"Chapter 02","page 19"},{"Chapter 03","page 42"}});
+    m.Draw();assert(!m.dirty);save(t,out+"/legacy-index-"+m3::locale::Code(lang)+".ppm");
+  }
   t.Reset();{
     PagedListMenu m(t,"bookmarks");rowsForList(m,{{"Bookmark 01","page 13"},{"Bookmark 02","page 38"},{"Bookmark 03","page 73"},{"Bookmark 04","page 110"}});m.Draw();assert(!m.dirty);save(t,out+"/legacy-bookmarks-fixture.ppm");
   }
@@ -75,9 +80,10 @@ static void captureSlider(const std::string&out){
   FixtureApp a;GoToPageDialog d(a);Text *t=a.ts.get();t->SetScreen(t->screenright);
   // The actual overlay is drawn on a representative native settings background.
   const char*states[]={"first","middle","last"};int pages[]={0,63,126};
-  for(int n=0;n<3;n++){
-    t->Reset();t->ClearScreen();nocturne_legacy::field(t);button(*t,5,0,230,36,"go to page",true);button(*t,5,38,230,36,"reading mode",false,"Normal");
-    d.target_page_=pages[n];d.Draw();assert(!t->text_color_override);save(*t,out+"/legacy-slider-"+states[n]+".ppm");
+  for(auto lang:m3::locale::AvailableUiLanguages())for(int n=0;n<3;n++){
+    m3::fixture_lang=lang;
+    t->Reset();t->ClearScreen();nocturne_legacy::field(t);button(*t,5,0,230,36,m3::readercopy::Current(true,"go to page"),true);button(*t,5,38,230,36,m3::readercopy::Current(true,"reading mode"),false,m3::locale::TranslateCStr(lang,"Normal"));
+    d.target_page_=pages[n];d.Draw();assert(!t->text_color_override);save(*t,out+"/legacy-slider-"+m3::locale::Code(lang)+"-"+states[n]+".ppm");
   }
 }
 static void renderExtra(const std::string&out){captureList(out);captureFont(out);captureSlider(out);puts("PASS: extracted PagedListMenu::Draw, FontMenu::draw, GoToPageDialog::Draw; fixture data and real geometry; RGB565 canaries intact");}

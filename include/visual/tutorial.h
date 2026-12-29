@@ -21,7 +21,7 @@
 namespace m3 {
 namespace visual {
 
-enum class UiLang : uint8_t { Es = 0, En, Ru };
+enum class UiLang : uint8_t { Es = 0, En, Ru, Fr, PtBr, It };
 
 enum class TutorialStep : uint8_t {
   AppLanguage = 0,
@@ -58,7 +58,9 @@ static const char *const kWelcomeRu =
 
 inline const char *WelcomeText(UiLang lang) {
   return lang == UiLang::En ? kWelcomeEn : lang == UiLang::Ru ? kWelcomeRu
-                                                              : kWelcomeEs;
+     : lang == UiLang::Fr ? "Ah, un nouveau lecteur. Entre. Je veille sur les mangas. Profite de ta lecture."
+     : lang == UiLang::PtBr ? "Ah, um novo leitor. Entre. Eu cuido dos mangás. Você só precisa aproveitar a leitura."
+     : lang == UiLang::It ? "Ah, un nuovo lettore. Entra. Io mi occupo dei manga. Tu goditi la lettura." : kWelcomeEs;
 }
 
 struct TutorialStrings {
@@ -104,6 +106,49 @@ inline TutorialStrings StringsFor(UiLang lang) {
     s.prompts[1] = "Нажмите L или R, чтобы сменить вкладку.";
     s.prompts[2] = "Нажмите X, чтобы найти мангу.";
     s.prompts[3] = "Откройте настройки, чтобы сменить язык или повторить тур.";
+
+  } else if (lang == UiLang::Fr) {
+    s.selectLanguageTitle = "Langue de l'application";
+    s.selectReadingTitle = "Langue de lecture";
+    s.continueLabel = "A Continuer";
+    s.skipLabel = "X Passer le tutoriel";
+    s.backLabel = "B Retour";
+    s.appearHint = "A Continuer";
+    s.doneHint = "A Ouvrir le menu principal";
+    s.interactiveTitle = "Tour rapide";
+    s.promptCount = 4;
+    s.prompts[0] = "Utilise la croix pour parcourir la liste.";
+    s.prompts[1] = "L ou R change d'onglet.";
+    s.prompts[2] = "X recherche un manga.";
+    s.prompts[3] = "Paramètres : change la langue ou revois le tutoriel.";
+  } else if (lang == UiLang::PtBr) {
+    s.selectLanguageTitle = "Idioma do aplicativo";
+    s.selectReadingTitle = "Idioma de leitura";
+    s.continueLabel = "A Continuar";
+    s.skipLabel = "X Pular tutorial";
+    s.backLabel = "B Voltar";
+    s.appearHint = "A Continuar";
+    s.doneHint = "A Abrir menu principal";
+    s.interactiveTitle = "Tour rápido";
+    s.promptCount = 4;
+    s.prompts[0] = "Use o direcional para navegar pela lista.";
+    s.prompts[1] = "Aperte L ou R para mudar de aba.";
+    s.prompts[2] = "Aperte X para buscar um mangá.";
+    s.prompts[3] = "Configurações: altere o idioma ou repita o tutorial.";
+  } else if (lang == UiLang::It) {
+    s.selectLanguageTitle = "Lingua dell'applicazione";
+    s.selectReadingTitle = "Lingua di lettura";
+    s.continueLabel = "A Continua";
+    s.skipLabel = "X Salta tutorial";
+    s.backLabel = "B Indietro";
+    s.appearHint = "A Continua";
+    s.doneHint = "A Apri il menu principale";
+    s.interactiveTitle = "Tour rapido";
+    s.promptCount = 4;
+    s.prompts[0] = "Usa la croce per scorrere la lista.";
+    s.prompts[1] = "Premi L o R per cambiare scheda.";
+    s.prompts[2] = "Premi X per cercare un manga.";
+    s.prompts[3] = "Impostazioni: cambia lingua o ripeti il tutorial.";
   } else {
     s.selectLanguageTitle = "Idioma de la aplicación";
     s.selectReadingTitle = "Idioma de lectura";
@@ -124,10 +169,10 @@ inline TutorialStrings StringsFor(UiLang lang) {
 
 inline const char *LangLabel(UiLang lang) {
   return lang == UiLang::En ? "English" : lang == UiLang::Ru ? "Русский"
-                                                             : "Español";
+ : lang == UiLang::Fr ? "Français" : lang == UiLang::PtBr ? "Português (Brasil)" : lang == UiLang::It ? "Italiano" : "Español";
 }
 inline const char *LangCode(UiLang lang) {
-  return lang == UiLang::En ? "en" : lang == UiLang::Ru ? "ru" : "es";
+  return lang == UiLang::En ? "en" : lang == UiLang::Ru ? "ru" : lang == UiLang::Fr ? "fr" : lang == UiLang::PtBr ? "pt-br" : lang == UiLang::It ? "it" : "es";
 }
 
 // UTF-8 helpers (Cyrillic safe).

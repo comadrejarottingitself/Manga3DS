@@ -660,10 +660,29 @@ fz_load_png(fz_context *ctx, const unsigned char *p, size_t total)
 		}
 		else
 		{
-			image = fz_new_pixmap(ctx, png.cs, png.width, png.height, NULL, alpha);
-			fz_unpack_tile(ctx, image, png.samples, png.n, png.depth, stride, 0);
-			if (png.transparency)
-				png_mask_transparency(&png, image);
+#if defined(__3DS__)
+			/* The 8-bit unpack path without padding/skipping is an exact
+			 * full-buffer copy. png_predict/deinterlace has already packed
+			 * the rows, so transfer the decoder-owned allocation directly.
+			 * Use the context's own allocation and preserve normal freeing
+			 * (including in-place premultiplication and subsampling). */
+			if (png.depth == 8 && !png.transparency &&
+				stride <= INT_MAX &&
+				fz_colorspace_n(ctx, png.cs) + alpha == png.n)
+			{
+				image = fz_new_pixmap_with_data(ctx, png.cs, png.width,
+					png.height, NULL, alpha, (int)stride, png.samples);
+				image->flags |= FZ_PIXMAP_FLAG_FREE_SAMPLES;
+				png.samples = NULL;
+			}
+			else
+#endif
+			{
+				image = fz_new_pixmap(ctx, png.cs, png.width, png.height, NULL, alpha);
+				fz_unpack_tile(ctx, image, png.samples, png.n, png.depth, stride, 0);
+				if (png.transparency)
+					png_mask_transparency(&png, image);
+			}
 		}
 		if (alpha)
 			fz_premultiply_pixmap(ctx, image);

@@ -17,16 +17,15 @@ static void nvBootFrame(int phase){
  const int slide=(256-p)*360/256;
  const NV::Point blade[]={{-102+slide,199},{400+slide,-17},{400+slide,42},{-102+slide,254}};
  const NV::Point shade[]={{-102+slide,215},{400+slide,-1},{400+slide,9},{-102+slide,225}};
- NV::polygon(c,blade,nvCar);NV::polygon(c,shade,nvCrimson);
+ NV::polygon(c,blade,nvCar(),206);NV::polygon(c,shade,nvCrimson(),220);
  // Fine print texture remains away from the original art.
- for(int y=3;y<240;y+=8)for(int x=3;x<400;x+=8)if(x<38||x>362||y<54||y>183)c.pixel(x,y,0x68434d,44);
+ const int dot=nocturne_theme::Tone(0x68434d);
+ for(int y=3;y<240;y+=8)for(int x=3;x<400;x+=8)if(x<38||x>362||y<54||y>183)c.pixel(x,y,dot,44);
  if(phase<20)return;
- // A black editorial panel carries the official black-backed logo, preserving
- // its original palette/character outline rather than replacing it with text.
+ // The approved logo already has an alpha channel. Composite its genuine
+ // silhouette over the accent blade, without a black rectangular backing.
  const int reveal=nvBootEase(min(256,(phase-20)*256/120));
  const int dx=(256-reveal)*29/256;
- const NV::Point backing[]={{28-dx,67},{371-dx,54},{362-dx,176},{36-dx,190}};
- NV::polygon(c,backing,nvInk);
  // Diagonal wipe of the actual original logo. At rest threshold clears art.
  NvLogoReveal sink{c,25+reveal*455/256,min(255,reveal*255/135)};
  nocturne_art::DrawLogoSplash(sink,52-dx,67);
@@ -35,17 +34,24 @@ static void nvBootFrame(int phase){
   c.rect(51,58,18,2,nvGrey);c.rect(51,58,2,12,nvGrey);
   c.rect(331,177,18,2,nvGrey);c.rect(347,167,2,12,nvGrey);
   // Build identity, not a fictional percentage bar. Text uses same fixed atlas.
-  const string version="0.2.0  /  NOCTURNE";
+  const string version=BUILD_NAME "  /  NOCTURNE";
   if(a>180)c.type((400-Canvas::width(version,NFont::status10))/2,204,version,nvGrey,NFont::status10);
  }
 }
 static void nvBoot(){
- const uint32_t start=nvNow();uint32_t last=start-40;
+ const uint32_t start=nvNow();uint32_t last=start-50;
+ const uint32_t duration=nvMotion()==1?760u:nvMotion()==2?480u:1u;
  while(aptMainLoop()){
   hidScanInput();const uint32_t now=nvNow(),dt=now-start;
   const bool skip=hidKeysDown()!=0;
-  const int phase=skip||dt>=760?256:int(dt*256/760);
-  if(now-last>=33||phase==256){last=now;nvBootFrame(phase);gfxFlushBuffers();gfxSwapBuffers();}
-  gspWaitForVBlank();if(phase>=256)break;
+  const int phase=skip||nvMotion()==3||dt>=duration?256:int(dt*256/duration);
+  if(now-last>=(nvMotion()==2?50u:33u)||phase==256){last=now;nvBootFrame(phase);gfxFlushBuffers();gfxSwapBuffers();}
+  gspWaitForVBlank();if(phase>=256){
+   // Both buffers must contain the final artwork. A later swap (console
+   // progress, graphics takeover) must not resurrect a blank/partial frame,
+   // especially when reduced/disabled animation skips all intermediate frames.
+   nvBootFrame(256);gfxFlushBuffers();gfxSwapBuffers();gspWaitForVBlank();
+   break;
+  }
  }
 }

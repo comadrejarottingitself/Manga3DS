@@ -30,6 +30,7 @@
 #include "library/browser_view_utils.h"
 #include "library/cover_cache.h"
 #include "reader/reader_control_scheme.h"
+#include "reader/manga_reader_copy.h"
 #include "ui/button.h"
 #include "ui/ui_button_skin.h"
 #include "shared/color_utils.h"
@@ -409,7 +410,7 @@ void SettingsController::ShowSettingsView(bool from_book) {
   if (app_.GetPrefsSelectedIndex() >= visible_count)
     app_.SetPrefsSelectedIndex(visible_count - 1);
   app_.SetMode(AppMode::Prefs);
-  app_.buttonprefs.Label(from_book ? "back" : "library");
+  app_.buttonprefs.Label(m3::readercopy::Current(from_book && app_.GetCurrentBook() && app_.GetCurrentBook()->IsCbz(), from_book ? "back" : "library"));
   app_.ts->SetScreen(app_.ts->screenright);
   app_.MarkPrefsDirty();
 }
@@ -559,19 +560,25 @@ void SettingsController::PrefsDraw() {
       !book_ctx || CurrentBookHasExtraPrefsPage(app_.GetCurrentBook(), book_ctx);
   const bool general_paged = !book_ctx;
   if (book_ctx) {
+    const bool cbz = app_.GetCurrentBook() && app_.GetCurrentBook()->IsCbz();
+    auto footer = [&](Button &b,const char* key) {
+      b.Label(m3::readercopy::Current(cbz,key));
+      if(cbz)b.SetIcon(UiButtonSkin_IconFromLabel(key));
+      b.DrawNocturne(ts->screenright);
+      if(cbz)b.ClearIcon();
+    };
     SyncLibraryButtonLayout(&app_.buttonprefs, false, true);
-    app_.buttonprefs.DrawNocturne(ts->screenright);
+    footer(app_.buttonprefs,"back");
     button_prefs_library_.Move(screen_layout::kFooterMidX, screen_layout::kFooterY);
     button_prefs_library_.Resize(screen_layout::kFooterMidW, screen_layout::kFooterButtonH);
-    button_prefs_library_.DrawNocturne(ts->screenright);
+    footer(button_prefs_library_,"library");
     if (has_submenu) {
       const int last_page =
           CurrentBookPrefsPageCount(app_.GetCurrentBook(), book_ctx) - 1;
-      button_prefs_page_nav_.Label(prefs_general_page_ >= last_page
-                                       ? (last_page > 1 ? "first" : "prev")
-                                       : "next");
+      const char* key=prefs_general_page_ >= last_page
+                         ? (last_page > 1 ? "first" : "prev") : "next";
       button_prefs_page_nav_.Move(screen_layout::kFooterRightX, screen_layout::kFooterY);
-      button_prefs_page_nav_.DrawNocturne(ts->screenright);
+      footer(button_prefs_page_nav_,key);
     }
   } else if (general_paged) {
     SyncLibraryButtonLayout(&app_.buttonprefs, true, false);
@@ -603,8 +610,8 @@ void SettingsController::PrefsDraw() {
     const u8 savedPixelSize = ts->GetPixelSize();
     static const u16 kLayoutNoticeColor = RGB565FromU8(188.0f, 36.0f, 36.0f);
     static const u16 kLayoutNoticeBg = RGB565FromU8(255.0f, 255.0f, 255.0f);
-    const char *line1 = "reopen book to";
-    const char *line2 = "apply changes";
+    const char *line1 = m3::readercopy::Current(app_.GetCurrentBook()->IsCbz(),"reopen book to");
+    const char *line2 = m3::readercopy::Current(app_.GetCurrentBook()->IsCbz(),"apply changes");
     ts->SetScreen(ts->screenleft);
     ts->SetPixelSize(11);
     const int line1w = ts->GetStringAdvance(line1);
@@ -1294,6 +1301,8 @@ void SettingsController::PrefsRefreshButton(int index) {
     return;
   }
   Button &button = app_.prefsButtons[button_index];
+  const bool cbz=is_book_ctx && book && book->IsCbz();
+  auto loc=[&](const char*key){return m3::readercopy::Current(cbz,key);};
   char msg[64];
   switch (index) {
   // SEARCH and PRELOAD share their slots with DIM_SCREENS / SCREENS_OFF, so
@@ -1312,11 +1321,11 @@ void SettingsController::PrefsRefreshButton(int index) {
     break;
   case PREFS_BUTTON_STYLE_CUSTOMIZATION:
     button.SetLabel1(
-        is_book_ctx ? std::string("book style customization")
+        is_book_ctx ? std::string(loc("book style customization"))
                     : std::string("global style customization"));
     if (is_book_ctx && book && !book->UsesTextLayoutSettings()) {
       button.SetLabel2(
-          std::string("(PDF fixed)"));
+          std::string(loc("(PDF fixed)")));
     } else {
       button.SetLabel2(
           std::string(">"));
@@ -1345,6 +1354,7 @@ void SettingsController::PrefsRefreshButton(int index) {
             book ? book->GetStyleParagraphSpacingOverride() : -1)));
     break;
   case PREFS_BUTTON_ORIENTATION: {
+    button.SetLabel1(loc("reading mode"));
     // R09B-BOOKVIEW: show the stored mode even with no book open, so the
     // selector always exposes the three options (press to cycle).
     const m3::locale::Lang lang = m3::UiLanguage();
@@ -1373,32 +1383,33 @@ void SettingsController::PrefsRefreshButton(int index) {
     break;
   }
   case PREFS_BUTTON_HANDEDNESS:
+    button.SetLabel1(loc("handedness"));
     button.SetLabel2(
         orientation_utils::IsTurnedRight(app_.portrait_orientation)
-            ? std::string("Left-handed")
-            : std::string("Right-handed"));
+            ? std::string(loc("Left-handed"))
+            : std::string(loc("Right-handed")));
     break;
   case PREFS_ACTION_GO_TO_PAGE:
-    button.SetLabel1(std::string("go to page"));
+    button.SetLabel1(std::string(loc("go to page")));
     if (book && book->GetPageCount() <= 1) {
-      button.SetLabel2(std::string("(single page)"));
+      button.SetLabel2(std::string(loc("(single page)")));
     } else if (book) {
-      snprintf(msg, sizeof(msg), "Pg %d / %d >", book->GetPosition() + 1,
+      snprintf(msg, sizeof(msg), loc("Pg %d / %d >"), book->GetPosition() + 1,
                book->GetPageCount());
       button.SetLabel2(std::string(msg));
     }
     break;
   case PREFS_BUTTON_TIME24H:
-    button.SetLabel1(std::string("clock format"));
-    button.SetLabel2(app_.prefs->time24h ? std::string("24h Format")
-                                       : std::string("12h Format"));
+    button.SetLabel1(std::string(loc("clock format")));
+    button.SetLabel2(app_.prefs->time24h ? std::string(loc("24h Format"))
+                                       : std::string(loc("12h Format")));
     break;
   case PREFS_BUTTON_TIME_REMAINING:
     button.SetLabel1(
-        std::string("time remaining"));
+        std::string(loc("time remaining")));
     button.SetLabel2(
-        app_.prefs->show_time_remaining ? std::string("on")
-                                         : std::string("off"));
+        app_.prefs->show_time_remaining ? std::string(loc("on"))
+                                         : std::string(loc("off")));
     break;
   case PREFS_BUTTON_REOPEN_LAST_BOOK:
     button.SetLabel1(
@@ -1437,14 +1448,14 @@ void SettingsController::PrefsRefreshButton(int index) {
                          ? std::string("on") : std::string("off"));
     break;
   case PREFS_ACTION_WIDE_TOP_SCREEN:
-    button.SetLabel1(std::string("wide top screen"));
+    button.SetLabel1(std::string(loc("wide top screen")));
     button.SetLabel2(app_.prefs->fixed_layout_wide_top_screen ? std::string("800px")
                                                             : std::string("400px"));
     break;
   case PREFS_ACTION_READING_DIRECTION:
-    button.SetLabel1(std::string("reading direction"));
-    button.SetLabel2(app_.prefs->fixed_layout_rtl ? std::string("Right to left")
-                                                : std::string("Left to right"));
+    button.SetLabel1(std::string(loc("reading direction")));
+    button.SetLabel2(app_.prefs->fixed_layout_rtl ? std::string(loc("Right to left"))
+                                                : std::string(loc("Left to right")));
     break;
   case PREFS_BUTTON_LIBRARY_VIEW:
     button.SetLabel1(std::string("library view"));
@@ -1478,32 +1489,34 @@ void SettingsController::PrefsRefreshButton(int index) {
   }
   case PREFS_BUTTON_BOOK_INFO:
     button.SetLabel1(
-        std::string("book information"));
+        std::string(loc("book information")));
     if (is_book_ctx && book) {
-      button.SetLabel2(std::string("open >"));
+      button.SetLabel2(std::string(loc("open >")));
     } else {
       button.SetLabel2(
           std::string("(book only)"));
     }
     break;
   case PREFS_BUTTON_INDEX:
+    button.SetLabel1(loc("index"));
     if (CanOpenBookIndexInCurrentContext(book, is_book_ctx)) {
       button.SetLabel2(std::string(">"));
     } else if (CanOpenSelectedBookIndex(app_.GetSelectedBook())) {
       button.SetLabel2(
-          std::string("(open selected book)"));
+          std::string(loc("(open selected book)")));
     } else {
-      button.SetLabel2(std::string("(not available)"));
+      button.SetLabel2(std::string(loc("(not available)")));
     }
     break;
   case PREFS_BUTTON_BOOKMARKS:
+    button.SetLabel1(loc("bookmarks"));
     if (is_book_ctx && book && !book->SupportsBookmarks()) {
       button.SetLabel2(
-          std::string("(PDF disabled)"));
+          std::string(loc("(PDF disabled)")));
     } else {
       button.SetLabel2(
           (is_book_ctx && book) ? std::string(">")
-                                : std::string("(open selected book)"));
+                                : std::string(loc("(open selected book)")));
     }
     break;
   case PREFS_BUTTON_READING_STATS:
@@ -1725,7 +1738,7 @@ void SettingsController::PrefsHandlePress() {
 
   if (selected_button == PREFS_BUTTON_STYLE_CUSTOMIZATION) {
     if (is_book_ctx && (!book || !book->UsesTextLayoutSettings())) {
-      app_.PrintStatus("Style settings unavailable for fixed-layout books");
+      app_.PrintStatus(m3::readercopy::Current(book && book->IsCbz(),"Style settings unavailable for fixed-layout books"));
       PrefsRefreshButton(PREFS_BUTTON_STYLE_CUSTOMIZATION);
       app_.MarkPrefsDirty();
     } else {
@@ -1737,7 +1750,7 @@ void SettingsController::PrefsHandlePress() {
   if (selected_button == PREFS_ACTION_GO_TO_PAGE) {
     if (CurrentBookCanGoToPage(book, is_book_ctx)) {
       if (book->GetPageCount() <= 1)
-        app_.PrintStatus("This book has only one page");
+        app_.PrintStatus(m3::readercopy::Current(book && book->IsCbz(),"This book has only one page"));
       else
         go_to_page_dialog_.Open();
     }
@@ -1921,7 +1934,7 @@ void SettingsController::PrefsHandlePress() {
     } else if (can_open_selected) {
       app_.OpenBook();
     } else {
-      app_.PrintStatus("Index unavailable for this book");
+      app_.PrintStatus(m3::readercopy::Current(book && book->IsCbz(),"Index unavailable for this book"));
       PrefsRefreshButton(PREFS_BUTTON_INDEX);
       app_.MarkPrefsDirty();
     }
@@ -1930,7 +1943,7 @@ void SettingsController::PrefsHandlePress() {
 
   if (selected_button == PREFS_BUTTON_BOOKMARKS) {
     if (is_book_ctx && book && !book->SupportsBookmarks()) {
-      app_.PrintStatus("Bookmarks unavailable for PDF");
+      app_.PrintStatus(m3::readercopy::Current(book && book->IsCbz(),"Bookmarks unavailable for PDF"));
     } else if (is_book_ctx && book) {
       if (app_.BookNeedsRelayout(book)) {
         app_.ReturnFromPrefs();

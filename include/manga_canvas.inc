@@ -1,3 +1,5 @@
+#include <cstring>
+#include "visual/nocturne_theme.h"
 const int bg=0x090809,panel=0x211a1e,red=0xd12b49,white=0xeae5da,muted=0xb9afb0;
 struct Canvas{
 private:
@@ -32,9 +34,32 @@ public:
   if(clip.empty())return;
   const int x0=clip.x0,x1=clip.x1,y0=clip.y0,y1=clip.y1;
   const u8 b0=col,b1=col>>8,b2=col>>16;
-  for(int i=x0;i<x1;i++){
-   u8*d=fb.column(i,y1-1,y1-y0);if(!d)continue;
-   for(int j=y1-1;j>=y0;--j,d+=3){d[0]=b0;d[1]=b1;d[2]=b2;}
+  // The framebuffer is physically column-major. Generate one constant
+  // column once, then copy its non-overlapping run to the other columns.
+  const int count=y1-y0;
+  u8 *first=fb.column(x0,y1-1,count);if(!first)return;
+  for(int j=0;j<count;++j){first[3*j]=b0;first[3*j+1]=b1;first[3*j+2]=b2;}
+  for(int i=x0+1;i<x1;i++){
+   u8*d=fb.column(i,y1-1,count);if(!d)continue;
+   if(count>=8)std::memcpy(d,first,size_t(count)*3);
+   else for(int j=0;j<count;++j){d[3*j]=b0;d[3*j+1]=b1;d[3*j+2]=b2;}
+  }
+ }
+ // Rounded source-over exactly matches pixel(). The repeated color
+ // multiplication and checked address lookup happen once per column/run.
+ void blendRect(int x,int y,int width,int height,int col,int a){
+  if(a<=0||a>255)return;
+  if(a==255){rect(x,y,width,height,col);return;}
+  const auto clip=fb.clip(x,y,width,height);if(clip.empty())return;
+  const int count=clip.y1-clip.y0,inv=255-a;
+  const int c0=(col&255)*a+128,c1=((col>>8)&255)*a+128,c2=((col>>16)&255)*a+128;
+  for(int px=clip.x0;px<clip.x1;++px){
+   u8*d=fb.column(px,clip.y1-1,count);if(!d)continue;
+   for(int j=0;j<count;++j,d+=3){
+    d[0]=(u8)(((c0+d[0]*inv)*257)>>16);
+    d[1]=(u8)(((c1+d[1]*inv)*257)>>16);
+    d[2]=(u8)(((c2+d[2]*inv)*257)>>16);
+   }
   }
  }
  void Pixel(int x,int y,visual::Color color){pixel(x,y,color);}
@@ -63,17 +88,18 @@ public:
   while(i<s.size()){
    size_t j=i;unsigned int cp=nextCodepoint(s,j);
    int g=glyphIndex(cp);
-   if(x+f.advance[g]>maxX)break;
+   if(x>maxX-f.advance[g])break;
    const u8 *a=f.alpha+g*f.height*f.stride;
-   for(int j2=0;j2<f.height;j2++){
-    const int py=y+j2;
-    if(py<0||py>=240){a+=f.stride;continue;}
-    for(int i2=0;i2<f.stride;i2++,a++){
-     const int al=*a;
+   // Clip per glyph, resolve one address per physical column and walk
+   // contiguous BGR memory. Pixel order is immaterial within one glyph;
+   // the original rounded alpha blend and glyph overlap order stay exact.
+   const auto clip=fb.clip(x,y,f.stride,f.height);
+   if(!clip.empty())for(int px=clip.x0;px<clip.x1;++px){
+    u8 *d=fb.column(px,clip.y1-1,clip.y1-clip.y0);if(!d)continue;
+    const int ax=px-x;
+    for(int py=clip.y1-1;py>=clip.y0;--py,d+=3){
+     const int al=a[(py-y)*f.stride+ax];
      if(!al)continue;
-     const int px=x+i2;
-     if(px<0||px>=w)continue;
-     u8 *d=fb.pixel(px,py);if(!d)continue;
      if(al==255){d[0]=c0;d[1]=c1;d[2]=c2;}
      else{
       const int inv=255-al;
@@ -95,7 +121,7 @@ public:
    int shift=(size-j)/4;
    for(int k=0;k<3;++k){
     int h=k==1?size*2/3:size;
-    if(j<h)rect(x+shift+k*size/3+(k-1)*gap,y+j,max(1,size/4),1,k==1?white:red);
+    if(j<h)rect(x+shift+k*size/3+(k-1)*gap,y+j,max(1,size/4),1,k==1?white:nocturne_theme::Tone(red));
    }
   }
  }
@@ -118,7 +144,7 @@ static string utf8Line(const string &s,size_t &pos,int maxChars,int maxPx=370){
 }
 static void identity(Canvas &c,int x,int y){
  c.mark(x,y+3,14);c.type(x+22,y,"MANGA",white,ink::small);
- c.type(x+24+Canvas::width("MANGA"),y,"3DS",red,ink::small);
+ c.type(x+24+Canvas::width("MANGA"),y,"3DS",nocturne_theme::Tone(red),ink::small);
 }
 static void bootFrame(int frame){
  Canvas t(GFX_TOP);
@@ -126,15 +152,15 @@ static void bootFrame(int frame){
  int q=36-min(frame,36),slide=q*q/10;
  for(int y=0;y<240;y++){
   int x=294-y/3+slide;
-  t.rect(x,y,95,1,0x170810);t.rect(x+101,y,4,1,0x470e1b);
+  t.rect(x,y,95,1,nocturne_theme::Tone(0x170810));t.rect(x+101,y,4,1,nocturne_theme::Tone(0x470e1b));
  }
- for(int y=0;y<240;y+=5)for(int x=300-y/3+slide;x<390-y/3+slide;x+=5)t.pixel(x,y,0x87243a);
+ for(int y=0;y<240;y+=5)for(int x=300-y/3+slide;x<390-y/3+slide;x+=5)t.pixel(x,y,nocturne_theme::Tone(0x87243a));
  int word=Canvas::width("MANGA3DS",ink::logo),start=(400-word)/2;
  t.mark(171,65,48,slide);
  t.type(start-slide,121,"MANGA",white,ink::logo);
- t.type(start+Canvas::width("MANGA",ink::logo)+slide,121,"3DS",red,ink::logo);
- t.rect(start,170,word,2,0x29202a);
- t.rect(start,170,word*min(frame,36)/36,2,red);
+ t.type(start+Canvas::width("MANGA",ink::logo)+slide,121,"3DS",nocturne_theme::Tone(red),ink::logo);
+ t.rect(start,170,word,2,nocturne_theme::Tone(0x29202a));
+ t.rect(start,170,word*min(frame,36)/36,2,nocturne_theme::Tone(red));
 }
 static void boot(){
  for(int i=0;i<=36 && aptMainLoop();i++){

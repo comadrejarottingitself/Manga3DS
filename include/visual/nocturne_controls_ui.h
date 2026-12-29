@@ -56,7 +56,7 @@ inline KeyMapT ReaderKeys(KeyMapT key,unsigned char reader_orientation,
  return key;
 }
 inline int PageStep(int selected,bool next){return std::max(0,std::min(Count-1,selected+(next?Rows:-Rows)));}
-inline const char* Local(int lang,const char* es,const char* en,const char* ru){return lang==2?ru:lang==1?en:es;}
+inline const char* Local(int lang,const char* es,const char* en,const char* ru,const char* it){return lang==5?it:lang==2?ru:lang==1?en:es;}
 inline const char* T(int lang,const char* es){return m3::locale::TranslateCStr(static_cast<m3::locale::Lang>(lang),es);}
 inline PhysKey DisplayedPhysicalKey(PhysKey key,unsigned char reader_orientation){
  if(!orientation_utils::IsTurnedRight(reader_orientation))return key;
@@ -106,9 +106,9 @@ inline void Render(Text*t,const Model&model){
  const auto action=static_cast<CustomReaderAction>(selected);
  const char *selectedName=ActionLabel(action,lang);
  const PhysKey binding=model.bindings.keys[selected];
- const char *phaseName=model.phase==Phase::Conflict?Local(lang,"CONFLICTO","CONFLICT","КОНФЛИКТ"):
-     model.phase==Phase::Rebind?Local(lang,"ASIGNACIÓN","ASSIGNMENT","НАЗНАЧЕНИЕ"):
-     Local(lang,"ACCIÓN ACTIVA","ACTIVE ACTION","АКТИВНОЕ ДЕЙСТВИЕ");
+ const char *phaseName=model.phase==Phase::Conflict?Local(lang,"CONFLICTO","CONFLICT","КОНФЛИКТ","CONFLITTO"):
+     model.phase==Phase::Rebind?Local(lang,"ASIGNACIÓN","ASSIGNMENT","НАЗНАЧЕНИЕ","ASSEGNAZIONE"):
+     Local(lang,"ACCIÓN ACTIVA","ACTIVE ACTION","АКТИВНОЕ ДЕЙСТВИЕ","AZIONE ATTIVA");
  const int style=t->GetStyle(),size=t->GetPixelSize(),margin=t->margin.bottom;
  const bool wrap=t->IsAutoWrapEnabled();auto *previous=t->GetScreen();
  t->margin.bottom=0;t->SetAutoWrapEnabled(false);t->SetStyle(TEXT_STYLE_BROWSER);t->SetPixelSize(12);
@@ -121,25 +121,25 @@ inline void Render(Text*t,const Model&model){
  slant(t,14,48,372,87,9,Panel);span(t,28,53,55,2,Crimson);
  Label(t,28,69,340,phaseName,Muted);
  t->SetPixelSize(18);Label(t,28,94,340,selectedName);t->SetPixelSize(12);
- const std::string actual=std::string(Local(lang,"Actual: ","Current: ","Сейчас: "))+Value(binding,lang,model.reader_orientation);
+ const std::string actual=std::string(Local(lang,"Actual: ","Current: ","Сейчас: ","Attuale: "))+Value(binding,lang,model.reader_orientation);
  Label(t,28,116,340,actual.c_str());
  slant(t,14,144,372,64,7,Ink);
  if(model.phase==Phase::Conflict&&model.conflict_with>=0&&model.conflict_with<Count){
-  std::string used=std::string(Local(lang,"Tecla: ","Key: ","Клавиша: "))+Value(model.conflict_key,lang,model.reader_orientation);
+  std::string used=std::string(Local(lang,"Tecla: ","Key: ","Клавиша: ","Tasto: "))+Value(model.conflict_key,lang,model.reader_orientation);
   Label(t,28,160,340,used.c_str(),Ivory);
-  std::string other=std::string(Local(lang,"Usada por: ","Used by: ","Занято: "))+ActionLabel(static_cast<CustomReaderAction>(model.conflict_with),lang);
+  std::string other=std::string(Local(lang,"Usada por: ","Used by: ","Занято: ","Usato da: "))+ActionLabel(static_cast<CustomReaderAction>(model.conflict_with),lang);
   Label(t,28,178,340,other.c_str(),Muted);
-  Label(t,28,196,340,Local(lang,"A: intercambiar   B/SELECT/START: cancelar","A: swap   B/SELECT/START: cancel","A: обменять   B/SELECT/START: отмена"));
+  Label(t,28,196,340,Local(lang,"A: intercambiar   B/SELECT/START: cancelar","A: swap   B/SELECT/START: cancel","A: обменять   B/SELECT/START: отмена","A: scambia   B/SELECT/START: annulla"));
  }else if(model.phase==Phase::Rebind){
   Label(t,28,164,340,T(lang,"Pulsa una tecla para la acción"));
-  Label(t,28,185,340,Local(lang,"Toca Cancelar para salir de captura","Tap Cancel to leave key capture","Нажмите Отмена для выхода"),Muted);
+  Label(t,28,185,340,Local(lang,"Toca Cancelar para salir de captura","Tap Cancel to leave key capture","Нажмите Отмена для выхода","Tocca Annulla per uscire"),Muted);
  }else{
-  Label(t,28,164,340,Local(lang,"Cruceta o pantalla táctil: seleccionar","D-pad or touch: select","Крестовина или экран: выбрать"));
+  Label(t,28,164,340,Local(lang,"Cruceta o pantalla táctil: seleccionar","D-pad or touch: select","Крестовина или экран: выбрать","Croce o touch: seleziona"));
   Label(t,28,183,340,T(lang,"A: asignar   X: predeterminado"));
   Label(t,28,201,340,T(lang,"START: volver"),Muted);
  }
  span(t,0,217,400,23,Ink);span(t,0,217,400,1,Crimson);
- Label(t,14,232,372,Local(lang,"Manga3DS / Configuración del lector","Manga3DS / Reader settings","Manga3DS / Настройки чтения"),Muted);
+ Label(t,14,232,372,Local(lang,"Manga3DS / Configuración del lector","Manga3DS / Reader settings","Manga3DS / Настройки чтения","Manga3DS / Impostazioni lettore"),Muted);
  // Bottom: list of real actions and current assignments. Header arrows and
  // footer buttons are the same rectangles consumed by Hit; spaces are inert.
  t->SetScreen(t->screenright);field(t,false);slant(t,0,0,320,31,9,Carmine);
@@ -156,15 +156,15 @@ inline void Render(Text*t,const Model&model){
   Right(t,302,base,112,value,picked?Ink:Muted);
  }
  if(model.phase==Phase::Normal){
-  Button(t,Assign,Local(lang,"A Asignar","A Assign","A Назначить"),true);
-  Button(t,Reset,Local(lang,"X Restaurar","X Defaults","X Сброс"));
-  Button(t,Back,Local(lang,"START Volver","START Back","START Назад"));
+  Button(t,Assign,Local(lang,"A Asignar","A Assign","A Назначить","A Assegna"),true);
+  Button(t,Reset,Local(lang,"X Restaurar","X Defaults","X Сброс","X Ripristina"));
+  Button(t,Back,Local(lang,"START Volver","START Back","START Назад","START Indietro"));
  }else if(model.phase==Phase::Conflict){
-  Button(t,Swap,Local(lang,"A Intercambiar","A Swap","A Обменять"),true);
-  Button(t,Cancel,Local(lang,"Cancelar","Cancel","Отмена"));
+  Button(t,Swap,Local(lang,"A Intercambiar","A Swap","A Обменять","A Scambia"),true);
+  Button(t,Cancel,Local(lang,"Cancelar","Cancel","Отмена","Annulla"));
  }else{
   Label(t,13,225,194,T(lang,"Pulsa tecla..."),Muted);
-  Button(t,CancelCapture,Local(lang,"Cancelar","Cancel","Отмена"));
+  Button(t,CancelCapture,Local(lang,"Cancelar","Cancel","Отмена","Annulla"));
  }
  end(t);t->SetPixelSize(size);t->SetStyle(style);t->margin.bottom=margin;t->SetAutoWrapEnabled(wrap);t->SetScreen(previous);
  t->MarkAllScreensDirty();

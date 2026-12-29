@@ -403,9 +403,11 @@ private:
     BrowserState browser;
     PrefsViewState prefs;
     u8 book_info_page;
+    bool book_info_dirty; // content invalidation, independent of framebuffer present
 
     NavigationState()
-      : mode(AppMode::Browser), browser(), prefs(), book_info_page(0) {}
+      : mode(AppMode::Browser), browser(), prefs(), book_info_page(0),
+        book_info_dirty(false) {}
   };
 
   struct ReaderRuntimeState

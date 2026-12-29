@@ -39,14 +39,12 @@ class Selection {
   void Reset(int count) {
     marks_.assign((size_t)std::max(0, count), 0);
     anchor_ = -1;
+    count_ = 0;
+    ++revision_;
   }
   int Total() const { return (int)marks_.size(); }
-  int Count() const {
-    int n = 0;
-    for (size_t i = 0; i < marks_.size(); ++i)
-      if (marks_[i]) ++n;
-    return n;
-  }
+  int Count() const { return count_; }
+  uint64_t Revision() const { return revision_; }
   bool Selected(int index) const {
     return index >= 0 && index < (int)marks_.size() &&
            marks_[(size_t)index] != 0;
@@ -54,25 +52,34 @@ class Selection {
   void Toggle(int index) {
     if (index < 0 || index >= (int)marks_.size())
       return;
-    marks_[(size_t)index] = marks_[(size_t)index] ? 0 : 1;
+    auto &mark = marks_[(size_t)index];
+    count_ += mark ? -1 : 1;
+    mark = mark ? 0 : 1;
+    ++revision_;
   }
   void Select(int index) {
     if (index < 0 || index >= (int)marks_.size())
       return;
-    marks_[(size_t)index] = 1;
+    auto &mark = marks_[(size_t)index];
+    if (!mark) { mark = 1; ++count_; ++revision_; }
   }
   void Clear() {
     std::fill(marks_.begin(), marks_.end(), (uint8_t)0);
     anchor_ = -1;
+    count_ = 0;
+    ++revision_;
   }
   // Select every chapter that is not already downloaded. Existing marks on
   // downloaded chapters are also cleared: a downloaded chapter must never be
   // queued again by "select all pending".
   void SelectAllPending(const std::vector<uint8_t> &downloaded) {
+    count_ = 0;
     for (int i = 0; i < Total(); ++i) {
       const bool done = i < (int)downloaded.size() && downloaded[(size_t)i] != 0;
       marks_[(size_t)i] = done ? 0 : 1;
+      if (!done) ++count_;
     }
+    ++revision_;
   }
   // Inclusive interval; works both forward and backward. Invalid bounds are
   // ignored (never set a mark outside the chapter list).
@@ -86,7 +93,7 @@ class Selection {
     if (a > b)
       std::swap(a, b);
     for (int i = a; i <= b; ++i)
-      marks_[(size_t)i] = 1;
+      Select(i);
   }
   void SetAnchor(int index) {
     if (index >= 0 && index < (int)marks_.size())
@@ -106,6 +113,8 @@ class Selection {
  private:
   std::vector<uint8_t> marks_;
   int anchor_ = -1;
+  int count_ = 0;
+  uint64_t revision_ = 0;
 };
 
 // Next selected chapter that is not already downloaded at or after `from`.

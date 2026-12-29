@@ -464,6 +464,8 @@ public:
   bool TranslateCbzViewport(float dx, float dy);
   bool PanCbzViewportByPixels(float dx_pixels, float dy_pixels);
   bool JumpCbzChapter(int delta);
+  bool HasLocalWebpIndex() const;
+  int MapLegacyWebpPage(int savedPage,int savedCount) const;
   CbzState *GetCbzState() { return cbz_state; }
   const CbzState *GetCbzState() const { return cbz_state; }
   bool HasPendingCbzDeferredWork() const;

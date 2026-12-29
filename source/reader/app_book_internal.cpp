@@ -231,6 +231,10 @@ void DrawOpeningSplashImpl(App *app, unsigned spine_done, unsigned spine_total,
   u16 *savedScreen = app->ts->GetScreen();
 
   app->ts->SetStyle(TEXT_STYLE_BROWSER);
+  // Opening belongs to Nocturne: always use temporary high-contrast dark
+  // colors, independent of the reader theme; restore the actual preference
+  // before the book renders. Avoid invalidating the menu's global color mode.
+  app->ts->SetColorMode(1);
   // The top artwork is static during an open; callers skip its costly
   // rescale between label changes.
   if (draw_top)
@@ -238,7 +242,6 @@ void DrawOpeningSplashImpl(App *app, unsigned spine_done, unsigned spine_total,
 
   app->ts->SetScreen(app->ts->screenright);
   app->ts->ClearScreen();
-  app->DrawBottomGradientBackground();
   const int line_width =
       std::max(1, app->ts->LogicalWidth() - 2 * kOpeningTitleMargin);
   const std::vector<std::string> label_lines = BuildOpeningTitleLines(

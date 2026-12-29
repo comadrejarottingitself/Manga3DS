@@ -107,3 +107,19 @@ RomFS for `.cia` builds) includes:
 `sdmc/3ds/3dslibris/hyph/*.hyb` are compiled from the hyph-utf8 TeX patterns
 (MIT, BSD-3-Clause, LPPL or a permissive copy notice depending on language).
 Sources, authors and licence headers: `third_party/hyph-utf8/`.
+
+## Optional demo CBZ — About a Shipwreck
+
+# Tutorial manga: About a Shipwreck (pages 1–3)
+Story and art by Haruka Kanata. Originally published in Fodongo Issue #8 (July 2024).
+Source: https://fodongo.ca/comics/iss8/iss8_c02_01.html
+Consecutive pages: https://fodongo.ca/comics/iss8/iss8_c02_02.html and https://fodongo.ca/comics/iss8/iss8_c02_03.html
+Artist: https://fodongo.ca/cont/harukakanata.html
+Publisher licence index: https://fodongo.ca/comics/license_ccby.html
+Licence: Creative Commons Attribution 4.0 International, https://creativecommons.org/licenses/by/4.0/.
+Changes: pages resized proportionally to 582×900 pixels and converted to RGB565 for the separately attributed demonstration comic. No underlying story, panel or dialogue rewritten. Third-party artwork remains CC BY 4.0; no endorsement implied.
+
+
+## Tutorial artwork — Midnight Platform
+
+Two original manga-style demonstration pages created for Manga3DS, using AI-assisted illustration and the project's native reader preview geometry. Original characters and story; no existing manga artwork is used in the active tutorial. The separate About a Shipwreck demo CBZ retains its own CC BY 4.0 attribution above.

@@ -42,6 +42,7 @@ bool SetPage(Book *book, Text *ts, uint16_t page, bool draw) {
     book->ResetCbzFailureState();
   if (book->IsFixedLayout())
     book_renderer::CancelFixedLayoutDeferredWork(book);
+  m3::legacyWebpResume().navigated(book->GetFileName(),book->GetPosition(),page,book->GetPageCount());
   book->SetPosition(page);
   book->ClearFocusedInlineLink();
   if (book->IsFixedLayout())

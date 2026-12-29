@@ -25,7 +25,7 @@ void ComputeCbzDecodeTarget(int src_width, int src_height, int zoom_index,
 bool DecodeCbzPageImage(const std::vector<unsigned char> &bytes,
                         int max_zoom_index, int target_width,
                         int target_height, CbzDecodedPage *out, bool online_page = false);
-// The reader owns one context; cover/worker callers retain the temporary API.
+// Each reader/worker owns one context; cover callers may use the temporary API.
 // Each decode clears its store before the borrowed entry bytes can expire.
 bool DecodeCbzPageImageWithContext(const std::vector<unsigned char> &bytes,
                                   int max_zoom_index, int target_width,

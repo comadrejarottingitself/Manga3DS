@@ -4,8 +4,8 @@
 #pragma once
 #include <stdint.h>
 namespace nocturne_tour {
-constexpr int LessonCount=7;
-enum Lesson:int { Explore=0,Tabs,Search,ReadModes,Favorite,Download,Finish };
+constexpr int LessonCount=8;
+enum Lesson:int { Explore=0,Tabs,Search,ReadModes,Favorite,Download,Finish,Support };
 enum Button:uint16_t { A=1u<<0,B=1u<<1,X=1u<<2,Y=1u<<3,L=1u<<4,R=1u<<5,Select=1u<<6,Start=1u<<7,Left=1u<<8,Right=1u<<9,Up=1u<<10,Down=1u<<11 };
 enum Result:int { Stay=2,Advance=1,Skip=0,Back=-1,Exit=-2 };
 enum Effect:uint8_t { None,Move,Tab,SearchOpen,ModeChange,StarOn,StarOff,Mark,Range,Single,Multi,Queue,Clear,Page };

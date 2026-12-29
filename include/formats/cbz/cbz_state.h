@@ -24,6 +24,7 @@
 #include <atomic>
 
 class DjvuDocument;
+namespace manga_online { struct Connection; }
 
 struct Book::CbzState {
   struct BitmapCache : fixed_layout_bitmap_cache::Base {
@@ -100,6 +101,9 @@ struct Book::CbzState {
 
   // Main-thread reader; background/cover reads keep their own handles.
   CbzArchiveReader archive_reader;
+  // Lazily allocated only by the synchronous online path. ResetCbzState
+  // closes this chapter-owned transport; worker transports stay separate.
+  manga_online::Connection *sync_online_connection = nullptr;
   // Set for DjVu books, which reuse this viewer: pages then come from the
   // document instead of archive entries (entries only carry the page count).
   DjvuDocument *djvu;
@@ -140,6 +144,8 @@ struct Book::CbzState {
   u64 firstReady15=0;
   int draw_target13=-1;
   bool draw_pending13=false;
+  // Render-only: suppress theme-coloured HUD rectangles over a waiting frame.
+  bool loading_placeholder=false;
   CbzWorker *worker;
   bool worker_init_attempted;
   bool preload_pending;
@@ -161,6 +167,7 @@ struct Book::CbzState {
   int dual_logged_page = -1;
   int dual_logged_zoom = -1;
   bool dual_logged_ready = false;
+  int dual_logged_bitmap=-1,dual_logged_w=0,dual_logged_h=0;
   int dual_wait_page = -1;
   u64 dual_wait_ms = 0;
   // R09-OPT-FINAL: true while Book View or Dual Screen owns the caches. Used

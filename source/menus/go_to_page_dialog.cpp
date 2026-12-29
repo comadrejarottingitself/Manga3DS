@@ -14,6 +14,8 @@
 
 #include "app/app.h"
 #include "book/book.h"
+#include "manga_progress.h"
+#include "reader/manga_reader_copy.h"
 #include "book/book_renderer.h"
 #include "shared/color_utils.h"
 #include "ui/text.h"
@@ -98,6 +100,7 @@ bool GoToPageDialog::Confirm() {
 
   if (book->IsFixedLayout())
     book_renderer::CancelFixedLayoutDeferredWork(book);
+  m3::legacyWebpResume().navigated(book->GetFileName(),book->GetPosition(),target_page,book->GetPageCount());
   book->SetPosition(target_page);
   if (book->IsFixedLayout())
     book_renderer::ResetFixedLayoutViewportForNavigation(book);
@@ -146,7 +149,7 @@ void GoToPageDialog::Draw() {
   const u16 slider_bg=nl::rgb(0xb9afb0),slider_fill=nl::rgb(nl::Carmine);
   const u16 button_bg=nl::rgb(nl::Ink),text_color=nl::rgb(nl::Ink);
   char page_msg[48];
-  snprintf(page_msg, sizeof(page_msg), "Pg %d / %d", target_page + 1, page_count);
+  snprintf(page_msg, sizeof(page_msg), m3::readercopy::Current(book->IsCbz(),"Pg %d / %d"), target_page + 1, page_count);
 
   Text *ts = app_.ts.get();
   ts->FillRect((u16)layout.box_x, (u16)layout.box_y,
@@ -158,7 +161,7 @@ void GoToPageDialog::Draw() {
 
   ts->SetTextColorOverride(text_color);
   ts->SetPen((u16)(layout.box_x + 16), (u16)(layout.box_y + 20));
-  ts->PrintString("go to page");
+  ts->PrintString(m3::readercopy::Current(book->IsCbz(),"go to page"));
   ts->SetPen((u16)(layout.box_x + 16), (u16)(layout.box_y + 40));
   ts->PrintString(page_msg);
 
@@ -196,9 +199,9 @@ void GoToPageDialog::Draw() {
 
   ts->SetTextColorOverride(nl::rgb(nl::Ivory));
   ts->SetPen((u16)(layout.cancel_x + 14), (u16)(layout.cancel_y + 16));
-  ts->PrintString("cancel");
+  ts->PrintString(m3::readercopy::Current(book->IsCbz(),"cancel"));
   ts->SetPen((u16)(layout.go_x + 24), (u16)(layout.go_y + 16));
-  ts->PrintString("go");
+  ts->PrintString(m3::readercopy::Current(book->IsCbz(),"go"));
   ts->ClearTextColorOverride();
 }
 

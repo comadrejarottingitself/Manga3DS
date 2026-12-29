@@ -21,7 +21,7 @@ static string path(const string&key){return key;}
 static bool fileExists(const string&p){return disk.count(p)>0;}
 static void notice(const string&){++notices;}
 static Event pop(const string&kind){assert(!events.empty());Event e=events.front();events.pop_front();assert(e.kind==kind);stop=e.quit;return e;}
-static int pick(string title,const List&items,int&pos,string /*tip"*/){const string kind=title=="Idioma / Language / Язык"?"ui":"content";Event e=pop(kind);assert(items.size()==3);if(kind=="ui")assert(items==List({"Español","English","Русский"}));else {assert(items==List({"Español  (LeerCapítulo, InManga)","English  (MangaKatana, MangaPill)","Русский  (ReManga, MangaLib)"}));assert(uiLang==e.lang);}if(e.cursor>=0)assert(pos==e.cursor);return e.answer;}
+static int pick(string title,const List&items,int&pos,string /*tip"*/){const string kind=title=="Idioma / Language / Язык"?"ui":"content";Event e=pop(kind);if(kind=="ui")assert(items==List({"Español","English","Русский","Français","Português (Brasil)","Italiano"}));else {assert(title=="Idioma de lectura");assert(items==List({"Español  (LeerCapítulo, InManga)","English  (MangaKatana, MangaPill)","Русский  (ReManga, MangaLib)"}));assert(uiLang==e.lang);}if(e.cursor>=0)assert(pos==e.cursor);return e.answer;}
 static bool optionalReplay=false;
 static int nvTourPage(Lang lang,bool greeting,int step=0,bool required=false){Event e=pop(greeting?"greeting":"tour");assert(lang==e.lang);assert(required!=optionalReplay);if(!greeting)assert(step==e.step);return e.answer;}
 #include "manga_onboarding_flow.inc"
@@ -33,9 +33,9 @@ static void unchanged(const std::map<string,List>&old){for(auto&kv:old)if(kv.fir
 int main(){using namespace m3;using namespace m3::locale;
  int cases=0;
  auto done=[&](){assert(localeReady&&load("nocturneSetup")==List({"2","done"})&&load("nocturneTutorial")==List({"2","complete"}));++cases;};
- // All independent language axes, actual required sequence and all seven pages.
- for(int u=0;u<3;++u)for(int c=0;c<3;++c){
-  reset();Lang lang=u==0?Lang::Es:u==1?Lang::En:Lang::Ru;Lang con=c==0?Lang::Es:c==1?Lang::En:Lang::Ru;
+ // All independent language axes, actual required sequence and all eight pages.
+ for(int u=0;u<6;++u)for(int c=0;c<3;++c){
+  reset();Lang lang=AvailableUiLanguages()[u];Lang con=c==0?Lang::Es:c==1?Lang::En:Lang::Ru;
   events={{"ui",u},{"greeting",1,lang},{"content",c,lang}};tourFrom(lang);boot();done();assert(uiLang==lang&&contentLanguage==con);
   assert(load("language")==List({Code(lang)})&&load("contentLang")==List({Code(con)}));assert(ProvidersFor(contentLanguage).size()==2&&ParsePref(load(PrefKey(contentLanguage)),contentLanguage)=='A');
   boot();assert(localeReady&&touched.empty());
@@ -66,8 +66,8 @@ int main(){using namespace m3;using namespace m3::locale;
  events={{"ui",2},{"greeting",1,Lang::Ru},{"content",1,Lang::Ru}};tourFrom(Lang::Ru);boot();done();
  reset();failKey="contentLang";events={{"ui",0},{"greeting",1,Lang::Es},{"content",1,Lang::Es}};boot();assert(!localeReady&&notices==1);
  events={{"content",2,Lang::Es}};tourFrom(Lang::Es);boot();done();
- reset();failKey="nocturneTutorial";events={{"ui",0},{"greeting",1,Lang::Es},{"content",0,Lang::Es}};tourFrom(Lang::Es);boot();assert(!localeReady&&load("nocturneSetup")==List({"2","tour","6"}));
- tourFrom(Lang::Es,6);boot();done();
+ reset();failKey="nocturneTutorial";events={{"ui",0},{"greeting",1,Lang::Es},{"content",0,Lang::Es}};tourFrom(Lang::Es);boot();assert(!localeReady&&load("nocturneSetup")==List({"2","tour","7"}));
+ tourFrom(Lang::Es,7);boot();done();
  // Completion proof wins if last Done journal write fails.
  reset();failKey="nocturneSetup";failValue={"2","done"};events={{"ui",0},{"greeting",1,Lang::Es},{"content",0,Lang::Es}};tourFrom(Lang::Es);boot();assert(!localeReady&&load("nocturneTutorial")==List({"2","complete"}));boot();assert(localeReady&&touched.empty());++cases;
  // Optional replay still skippable and cannot reset mandatory completion.
@@ -84,5 +84,5 @@ int main(){using namespace m3;using namespace m3::locale;
   f.touch=false;f.down=ITour::Start;assert(ITour::update(s,f,1000)==ITour::Exit);f.down=ITour::B;assert(ITour::update(s,f,1000)==ITour::Back);
   ITour::State opt(l<0,l<0?0:l);f.down=ITour::Select;assert(ITour::update(opt,f,1000)==ITour::Skip);
  }++cases;
- printf("PASS mandatory production initLocale: %d scenarios, 9 UI/content combinations, upgrade, no skip, cancel/resume, back, failed writes, optional replay, exact old data\n",cases);
+ printf("PASS mandatory production initLocale: %d scenarios, 18 UI/content combinations, upgrade, no skip, cancel/resume, back, failed writes, optional replay, exact old data\n",cases);
 }

@@ -53,10 +53,12 @@ public:
   int LogicalWidthFor(bool) {
     return width;
   }
+  int clear_color=-1,splash_color=-1;
   void ClearScreen() {
+    clear_color=color;
     printed.clear();
   }
-  void PrintSplash(u16 *) { splash_orientation = orientation; }
+  void PrintSplash(u16 *) { splash_orientation = orientation; splash_color=color; }
   void MarkAllScreensDirty() {}
   void SetPen(u16 a, u16 b) {
     x = a;
@@ -138,6 +140,7 @@ void TestLoadingForHand(u8 handedness) {
   reader_internal::DrawOpeningSplashImpl(&app, 1, 17, "opening book ...");
   assert(app.render_orientation == handedness);
   assert(text.splash_orientation == handedness);
+  assert(text.clear_color==1 && text.splash_color==1);
   assert(app.reader_layout.orientation == orientation_utils::ORIENT_LANDSCAPE);
   assert(text.printed[1].value == "Alpha Beta Gamma Delta Epsilon");
   std::string reconstructed;

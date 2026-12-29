@@ -1,3 +1,4 @@
+#include "reader/manga_reader_copy.h"
 /*
     3dslibris - status_controller.cpp
     Adapted from dslibris for Nintendo 3DS.
@@ -21,6 +22,7 @@
 #include "app/status_layout_utils.h"
 #include "reader/reader_controls.h"
 #include "book/book.h"
+#include "formats/cbz/cbz_state.h"
 #include "manga_reader_options.h"
 #include "book/page.h"
 #include "shared/app_flow_utils.h"
@@ -43,9 +45,6 @@ namespace
   {
     return book && !book->IsFixedLayout() && !book->GetNavBackStack().Empty();
   }
-  // TODO: Route HUD status labels like "opening" through a central UI string
-  // table if the app later adds localization or more status variants.
-  static const char *kOpeningStatusLabel = "opening";
 
   // Formats the current time into buf. Supports 12h (with AM/PM) and 24h modes.
   // Falls back to "--:--" if timeStruct is null.
@@ -131,6 +130,15 @@ void StatusController::UpdateStatus()
   }
 
   Book *current_book = app_.GetCurrentBook();
+  // Loading placeholders already own their entire surfaces. Do not paint
+  // a light reader-theme status strip over the temporary dark frame.
+  if (mode == AppMode::Book && current_book && current_book->IsCbz() &&
+      current_book->GetCbzState() &&
+      current_book->GetCbzState()->loading_placeholder) {
+    force_redraw_ = true;
+    return;
+  }
+  const char *kOpeningStatusLabel=m3::readercopy::Current(current_book && current_book->IsCbz(),"opening");
   Page *focused_page = nullptr;
   if (app_.IsInlineLinkFocusActive() && current_book &&
       !current_book->IsFixedLayout() && current_book->GetPageCount() > 0 &&

@@ -430,12 +430,43 @@ inline List pages(string html,string b){
    auto j=tagEnd(html,i);if(j==string::npos)break;
    string t=html.substr(i,j-i);i=j+1;
    if(attr(t,"class").find("js-page")==string::npos&&attr(t,"alt").find("Page ")==string::npos)continue;
+   // Lazy-loading tags can carry a data URI or a placeholder in src while
+   // the actual page lives in a later attribute or in data-srcset. Reject
+   // unusable candidates before choosing, rather than silently dropping a page.
+   auto pageUrl=[&](string u)->string{
+    size_t first=0,last=u.size();
+    while(first<last&&htmlSpace(u[first]))++first;
+    while(last>first&&htmlSpace(u[last-1]))--last;
+    u=u.substr(first,last-first);
+    if(starts(u,"//"))u="https:"+u;
+    if(starts(u,"/"))u=b+u;
+    return starts(u,"https://")&&u.size()<2048&&
+      u.find_first_of("\r\n\t ")==string::npos?u:string();
+   };
+   auto firstSrcset=[&](const string&set)->string{
+    // Preserve the existing first-variant policy, but ignore leading and
+    // repeated whitespace and unusable candidates.
+    size_t pos=0;
+    while(pos<set.size()){
+     while(pos<set.size()&&(htmlSpace(set[pos])||set[pos]==','))++pos;
+     if(pos==set.size())break;
+     size_t end=pos;
+     while(end<set.size()&&!htmlSpace(set[end])&&set[end]!=',')++end;
+     string u=pageUrl(set.substr(pos,end-pos));
+     if(!u.empty())return u;
+     size_t next=set.find(',',end);
+     if(next==string::npos)break;
+     pos=next+1;
+    }
+    return {};
+   };
    string u;
-   for(auto key:{"data-src","data-original","data-lazy-src","data-url","data-echo","src"}){u=attr(t,key);if(!u.empty())break;}
-   if(u.empty()){
-    string srcset=attr(t,"data-srcset");if(srcset.empty())srcset=attr(t,"srcset");
-    const size_t comma=srcset.find_first_of(", ");u=srcset.substr(0,comma);
+   for(auto key:{"data-src","data-original","data-lazy-src","data-url","data-echo"}){
+    u=pageUrl(attr(t,key));if(!u.empty())break;
    }
+   if(u.empty())u=firstSrcset(attr(t,"data-srcset"));
+   if(u.empty())u=pageUrl(attr(t,"src"));
+   if(u.empty())u=firstSrcset(attr(t,"srcset"));
    add(u);
   }
  }else{

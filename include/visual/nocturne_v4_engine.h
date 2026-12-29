@@ -7,6 +7,7 @@
 #include <string>
 #include <cstring>
 #include "manga_type.h"
+#include "visual/nocturne_theme.h"
 
 namespace v4 {
 static constexpr int Ink=0x090809, Panel=0x211A1E, Carmine=0x94142E;
@@ -43,13 +44,26 @@ inline Point rotatePoint(Point p,int cx,int cy,int angle){
 }
 inline bool inRect(int x,int y,int w,int h){return x>=0&&y>=0&&x<w&&y<h;}
 
+// Production BGR8 Canvas can blend a clipped contiguous run. Host and
+// wrapped clip sinks retain the reference pixel path without extra API needs.
+template<class Canvas>
+inline auto alphaRect(Canvas& c,int x,int y,int w,int h,int co,int a,int)
+ -> decltype(c.blendRect(x,y,w,h,co,a),void()){
+ c.blendRect(x,y,w,h,co,a);
+}
+template<class Canvas>
+inline void alphaRect(Canvas& c,int x,int y,int w,int h,int co,int a,long){
+ for(int py=y;py<y+h;++py)for(int px=x;px<x+w;++px)c.pixel(px,py,co,a);
+}
 template<class Canvas>
 inline void fill(Canvas& c,int x,int y,int w,int h,int col,int alpha=255){
- int x0=maxv(0,x),x1=minv(c.w,x+w),y0=maxv(0,y),y1=minv(Height,y+h);
+ if(w<=0||h<=0)return;
+ int x0=clamp(x,0,c.w),x1=int(std::max<int64_t>(0,std::min<int64_t>(c.w,int64_t(x)+w)));
+ int y0=clamp(y,0,Height),y1=int(std::max<int64_t>(0,std::min<int64_t>(Height,int64_t(y)+h)));
  if(x1<=x0||y1<=y0||alpha<=0)return;
  alpha=clamp(alpha,0,255);
  if(alpha==255){c.rect(x0,y0,x1-x0,y1-y0,col);return;}
- for(int py=y0;py<y1;++py)for(int px=x0;px<x1;++px)c.pixel(px,py,col,alpha);
+ alphaRect(c,x0,y0,x1-x0,y1-y0,col,alpha,0);
 }
 // Even-odd rasterization at pixel centers. Handles non-convex CSS masks,
 // no heap and no out-of-screen span requests. 32 vertices is a hard limit.
@@ -143,6 +157,7 @@ void rotatedCover(Canvas& c,const uint8_t* src,int sw,int sh,int cx,int cy,int w
  const int x0=clamp(cx-ex,0,c.w),x1=clamp(cx+ex+1,0,c.w);
  const int y0=clamp(cy-ey,0,Height),y1=clamp(cy+ey+1,0,Height);
  // Inverse mapping uses Q10 and pixel centers, with fixed incremental x.
+ const int blankPanel=nocturne_theme::Tone(Panel),blankLine=nocturne_theme::Tone(0x39212a);
  for(int y=y0;y<y1;++y){
   int uq=(x0-cx)*C+(y-cy)*S+w*Unit/2+(C+S)/2;
   int vq=-(x0-cx)*S+(y-cy)*C+h*Unit/2+(C-S)/2;
@@ -150,13 +165,13 @@ void rotatedCover(Canvas& c,const uint8_t* src,int sw,int sh,int cx,int cy,int w
    if(uq<0||vq<0||uq>=w*Unit||vq>=h*Unit)continue;
    int u=uq>>10,v=vq>>10;
    if(u<framePx||v<framePx||u>=w-framePx||v>=h-framePx){c.pixel(x,y,frameColor,255);continue;}
-   int color=Panel;
+   int color=blankPanel;
    if(src&&ix>0&&iy>0){
     const int localU=uq-framePx*Unit,localV=vq-framePx*Unit;
     int sx=crop.xQ+(static_cast<int>((int64_t(localU)*sourceStepX)>>10))-128;
     int sy=crop.yQ+(static_cast<int>((int64_t(localV)*sourceStepY)>>10))-128;
     color=saturate(bilinear(src,sw,sh,sx,sy),saturation);
-   }else if((u+2*v)%32<=1)color=0x39212a;
+   }else if((u+2*v)%32<=1)color=blankLine;
    c.pixel(x,y,color,255);
   }
  }
@@ -180,9 +195,10 @@ template<class Font>
 int textWidth(const std::string& s,const Font& f,int spacing=0){
  int w=0;size_t i=0;while(i<s.size()){int g=glyph(nextCodepoint(s,i));w+=maxv(1,int(f.advance[g])+spacing);if(w>4096)return w;}return w;
 }
+inline uint8_t* transformedAlphaScratch(){static uint8_t alpha[64*1024];return alpha;}
 struct TextMask {
  static constexpr int MaxW=400,MaxH=112;
- uint8_t alpha[MaxW*MaxH]; int w,h;
+ uint8_t alpha[MaxW*MaxH]; int w,h,usedW;
  template<class Font> void rasterRow(const std::string& s,const Font& f,int rowY,int spacing){
   int pen=0;size_t pos=0;
   while(pos<s.size()&&pen<w){int gi=glyph(nextCodepoint(s,pos));
@@ -190,30 +206,40 @@ struct TextMask {
    // Glyphs that would extend outside width are clipped, rather than write
    // outside the cell. Overlap from negative tracking uses max opacity.
    const uint8_t* mask=f.alpha+size_t(gi)*f.height*f.stride;
+   // Keep the original transform-box width/pivot. Only skip the
+   // guaranteed transparent tail beyond the rightmost rasterized glyph.
+   usedW=maxv(usedW,minv(w,pen+f.stride));
    for(int y=0;y<f.height&&rowY+y<h;++y)for(int x=0;x<f.stride&&pen+x<w;++x){uint8_t a=mask[y*f.stride+x];uint8_t& d=alpha[(rowY+y)*w+pen+x];if(a>d)d=a;}
    pen+=step;
   }
  }
  template<class Font> void raster(const std::string& s,const Font& f,int limit,int spacing){
   w=clamp(limit,1,MaxW);h=clamp(f.height,0,MaxH);
-  std::memset(alpha,0,size_t(w)*h);rasterRow(s,f,0,spacing);
+  usedW=0;std::memset(alpha,0,size_t(w)*h);rasterRow(s,f,0,spacing);
  }
  // All lines share one CSS transform box, not separate rotations. Caller
  // owns UTF-8 wrapping and fit-to-screen policy; no allocations here.
  template<class Font> void rasterLines(const std::string* lines,int count,const Font& f,int limit,int spacing,int lineHeight){
   count=clamp(count,1,3);lineHeight=clamp(lineHeight,1,MaxH);
   w=clamp(limit,1,MaxW);h=clamp(f.height+(count-1)*lineHeight,0,MaxH);
-  std::memset(alpha,0,size_t(w)*h);
+  usedW=0;std::memset(alpha,0,size_t(w)*h);
   for(int i=0;i<count&&i*lineHeight<h;++i)rasterRow(lines[i],f,i*lineHeight,spacing);
  }
  uint8_t atQ(int u,int v)const{
   // Bilinear alpha sample; a guard border is transparent to anti-alias
   // the rotated silhouette instead of leaving forward-map holes.
   int x=floorDiv(u,Unit),y=floorDiv(v,Unit),fx=u-x*Unit,fy=v-y*Unit;
-  int a=inRect(x,y,w,h)?alpha[y*w+x]:0;
-  int b=inRect(x+1,y,w,h)?alpha[y*w+x+1]:0;
-  int d=inRect(x,y+1,w,h)?alpha[(y+1)*w+x]:0;
-  int e=inRect(x+1,y+1,w,h)?alpha[(y+1)*w+x+1]:0;
+  int a,b,d,e;
+  // Interior bilinear samples have all four taps in bounds.
+  if(x>=0&&x<w-1&&y>=0&&y<h-1){
+   const uint8_t* row=alpha+y*w+x;
+   a=row[0];b=row[1];d=row[w];e=row[w+1];
+  }else{
+   a=inRect(x,y,w,h)?alpha[y*w+x]:0;
+   b=inRect(x+1,y,w,h)?alpha[y*w+x+1]:0;
+   d=inRect(x,y+1,w,h)?alpha[(y+1)*w+x]:0;
+   e=inRect(x+1,y+1,w,h)?alpha[(y+1)*w+x+1]:0;
+  }
   return static_cast<uint8_t>(((a*(Unit-fx)+b*fx)*(Unit-fy)+(d*(Unit-fx)+e*fx)*fy+Unit*Unit/2)/(Unit*Unit));
  }
  template<class Canvas> void draw(Canvas& c,int x,int y,int angle,int color,int opacity=255,int dx=0,int dy=0)const{
@@ -232,9 +258,67 @@ struct TextMask {
    int uq=((2*x0+1-pivotX2)*C+(2*py+1-pivotY2)*S)/2 + w*Unit/2-Unit/2;
    int vq=(-(2*x0+1-pivotX2)*S+(2*py+1-pivotY2)*C)/2 + h*Unit/2-Unit/2;
    for(int px=x0;px<x1;++px,uq+=C,vq-=S){
-    if(uq < -Unit||vq < -Unit||uq>=w*Unit||vq>=h*Unit)continue;
+    if(uq < -Unit||vq < -Unit||uq>=usedW*Unit||vq>=h*Unit)continue;
     int a=(atQ(uq,vq)*opacity+127)/255;
     if(a)c.pixel(px,py,color,a);
+   }
+  }
+ }
+ // The three layers are integer translations of the same inverse
+ // rotation. Sample a shared mask, then composite each entire layer
+ // in the original order. At a clipped left edge, signed division
+ // can differ by one Q10 unit: compare each row's exact origins and
+ // fall back to the original sampling formula if they differ.
+ template<class Canvas> void drawStack(Canvas& c,int x,int y,int angle,int color,int opacity,int blackShadow,int carmineShadow)const{
+  if(h<=0||opacity<=0)return;
+  if(blackShadow<0&&carmineShadow<0){draw(c,x,y,angle,color,opacity);return;}
+  opacity=clamp(opacity,0,255);
+  const int C=cosine(angle),S=sine(angle);
+  const int ex=(absv(C)*w+absv(S)*h+2*Unit-1)/(2*Unit)+2;
+  const int ey=(absv(S)*w+absv(C)*h+2*Unit-1)/(2*Unit)+2;
+  const int pX=2*x+w,pY=2*y+h;
+  struct Layer{int ox,oy,col,x0,x1,y0,y1;};
+  Layer layers[3];int count=0,x0=99999,x1=-99999,y0=99999,y1=-99999;
+  auto add=[&](int col,int d){
+   int ox=divRound(d*C-d*S,Unit),oy=divRound(d*S+d*C,Unit);
+   int cx=(pX+2*ox)/2,cy=(pY+2*oy)/2;
+   Layer l{ox,oy,col,clamp(cx-ex,0,c.w)-ox,clamp(cx+ex+1,0,c.w)-ox,
+                 clamp(cy-ey,0,Height)-oy,clamp(cy+ey+1,0,Height)-oy};
+   if(l.x0>=l.x1||l.y0>=l.y1)return;
+   layers[count++]=l;x0=minv(x0,l.x0);x1=maxv(x1,l.x1);y0=minv(y0,l.y0);y1=maxv(y1,l.y1);
+  };
+  if(carmineShadow>=0)add(carmineShadow,5);
+  if(blackShadow>=0)add(blackShadow,3);
+  add(color,0);
+  if(!count)return;
+  const int width=x1-x0,height=y1-y0;
+  if(count==1||size_t(width)*height>64*1024){
+   if(carmineShadow>=0)draw(c,x,y,angle,carmineShadow,opacity,5,5);
+   if(blackShadow>=0)draw(c,x,y,angle,blackShadow,opacity,3,3);
+   draw(c,x,y,angle,color,opacity);return;
+  }
+  auto startU=[&](int bx,int by){return ((2*bx+1-pX)*C+(2*by+1-pY)*S)/2 + w*Unit/2-Unit/2;};
+  auto startV=[&](int bx,int by){return (-(2*bx+1-pX)*S+(2*by+1-pY)*C)/2 + h*Unit/2-Unit/2;};
+  auto sample=[&](int u,int v)->uint8_t{
+   if(u < -Unit||v < -Unit||u>=usedW*Unit||v>=h*Unit)return 0;
+   return static_cast<uint8_t>((atQ(u,v)*opacity+127)/255);
+  };
+  uint8_t* const scratch=transformedAlphaScratch();
+  for(int py=y0;py<y1;++py){
+   int uq=startU(x0,py),vq=startV(x0,py);
+   uint8_t* dst=scratch+size_t(py-y0)*width;
+   for(int px=x0;px<x1;++px,uq+=C,vq-=S)*dst++=sample(uq,vq);
+  }
+  for(int i=0;i<count;++i){
+   const Layer& l=layers[i];
+   for(int py=l.y0;py<l.y1;++py){
+    int uq=startU(l.x0,py),vq=startV(l.x0,py),shift=l.x0-x0;
+    if(uq==startU(x0,py)+shift*C&&vq==startV(x0,py)-shift*S){
+     const uint8_t* src=scratch+size_t(py-y0)*width+shift;
+     for(int px=l.x0;px<l.x1;++px,++src)if(*src)c.pixel(px+l.ox,py+l.oy,l.col,*src);
+    }else{
+     for(int px=l.x0;px<l.x1;++px,uq+=C,vq-=S){const int a=sample(uq,vq);if(a)c.pixel(px+l.ox,py+l.oy,l.col,a);}
+    }
    }
   }
  }
@@ -244,25 +328,21 @@ inline TextMask& textScratch(){static TextMask mask;return mask;}
 // box width (e.g. hero 232 px). Use actual textWidth for wordmarks/labels.
 // Single line; caller computes UTF-8-safe line wrapping and line positions.
 template<class Canvas,class Font>
-void rotatedText(Canvas& c,int x,int y,const std::string& s,const Font& f,int angle,int color,int maxWidth,int blackShadow=Ink,int carmineShadow=Carmine,int letterSpacing=0,int opacity=255){
+void rotatedText(Canvas& c,int x,int y,const std::string& s,const Font& f,int angle,int color,int maxWidth,int blackShadow=Ink,int carmineShadow=nocturne_theme::Tone(Carmine),int letterSpacing=0,int opacity=255){
  if(s.empty()||maxWidth<=0||f.height<=0||f.height>TextMask::MaxH||f.stride<=0)return;
  // One reusable bounded scratch buffer, main UI thread only. No heap.
  TextMask& mask=textScratch();
  mask.raster(s,f,maxWidth,letterSpacing);
- if(carmineShadow>=0)mask.draw(c,x,y,angle,carmineShadow,opacity,5,5);
- if(blackShadow>=0)mask.draw(c,x,y,angle,blackShadow,opacity,3,3);
- mask.draw(c,x,y,angle,color,opacity);
+ mask.drawStack(c,x,y,angle,color,opacity,blackShadow,carmineShadow);
 }
 
 // Two/three-line CSS heading drawn in one rotated alpha mask. All
 // text and both offset shadows have a common transform origin.
 template<class Canvas,class Font>
-void rotatedTextLines(Canvas& c,int x,int y,const std::string* lines,int count,const Font& f,int lineHeight,int angle,int color,int maxWidth,int blackShadow=Ink,int carmineShadow=Carmine,int letterSpacing=0,int opacity=255){
+void rotatedTextLines(Canvas& c,int x,int y,const std::string* lines,int count,const Font& f,int lineHeight,int angle,int color,int maxWidth,int blackShadow=Ink,int carmineShadow=nocturne_theme::Tone(Carmine),int letterSpacing=0,int opacity=255){
  if(!lines||count<=0||maxWidth<=0||f.height<=0||f.height>TextMask::MaxH||f.stride<=0)return;
  TextMask& mask=textScratch();mask.rasterLines(lines,count,f,maxWidth,letterSpacing,lineHeight);
- if(carmineShadow>=0)mask.draw(c,x,y,angle,carmineShadow,opacity,5,5);
- if(blackShadow>=0)mask.draw(c,x,y,angle,blackShadow,opacity,3,3);
- mask.draw(c,x,y,angle,color,opacity);
+ mask.drawStack(c,x,y,angle,color,opacity,blackShadow,carmineShadow);
 }
 
 // Copy a known full-screen BGR cache via the checked column API when
@@ -295,7 +375,7 @@ void copyBgrRun(Canvas& c,int x,int y,int n,const uint8_t* src,long) {
 template<int W,int H,int MaxSW=92,int MaxSH=130> class CoverCache {
  static constexpr int SourceBytes=MaxSW*MaxSH*3;
  uint8_t colors_[W*H*3],opaque_[W*H],source_[SourceBytes];
- int props_[11];bool valid_=false,present_=false;
+ int props_[11],theme_=-1;bool valid_=false,present_=false;
  struct Run{uint8_t from,to;};
  Run runs_[W][4];uint8_t counts_[W];
  struct Surface{
@@ -312,7 +392,7 @@ template<int W,int H,int MaxSW=92,int MaxSH=130> class CoverCache {
  void compose(const uint8_t* src,const int* prop){
   const int bytes=prop[9]*prop[10]*3;
   if(src)std::memcpy(source_,src,bytes);
-  std::memcpy(props_,prop,sizeof props_);present_=src!=nullptr;valid_=true;
+  std::memcpy(props_,prop,sizeof props_);present_=src!=nullptr;valid_=true;theme_=nocturne_theme::Current();
   std::memset(opaque_,0,sizeof opaque_);
   Surface surface(*this);
   rotatedCover(surface,src,prop[9],prop[10],W/2,H/2,prop[0],prop[1],prop[2],prop[3],prop[4],prop[5],prop[6],prop[7],prop[8]);
@@ -340,7 +420,7 @@ template<int W,int H,int MaxSW=92,int MaxSH=130> class CoverCache {
    rotatedCover(c,src,sw,sh,cx,cy,w,h,angle,frame,frameColor,shadow,dx,dy,saturation);return;
   }
   int prop[]={w,h,angle,frame,frameColor,shadow,dx,dy,saturation,sw,sh};
-  if(!valid_||present_!=(src!=nullptr)||std::memcmp(props_,prop,sizeof prop)!=0||(src&&std::memcmp(source_,src,size_t(sw)*sh*3)!=0))compose(src,prop);
+  if(!valid_||theme_!=nocturne_theme::Current()||present_!=(src!=nullptr)||std::memcmp(props_,prop,sizeof prop)!=0||(src&&std::memcmp(source_,src,size_t(sw)*sh*3)!=0))compose(src,prop);
   const int left=cx-W/2,top=cy-H/2;
   for(int i=maxv(0,maxv(0,leftClip)-left);i<minv(W,minv(c.w,rightClip)-left);++i){
    const int low=maxv(0,top+H-minv(Height,bottomClip)),high=minv(H,top+H-maxv(0,topClip));
@@ -359,22 +439,22 @@ template<int W,int H,int MaxSW=92,int MaxSH=130> class CoverCache {
 inline int basePixel(int x,int y) {
  int vignette=(x>230?(x-230)/28:0)+(y<45?(45-y)/20:0);
  int base=rgb(9+vignette,8+vignette/2,9+vignette/2);
- if((x+2)%8==0&&(y+2)%8==0)base=mixColor(base,0x9c5261,18);
+ if((x+2)%8==0&&(y+2)%8==0)base=mixColor(base,nocturne_theme::Tone(0x9c5261),18);
  return base;
 }
 template<class Canvas> void cachedBase(Canvas& c) {
  static uint8_t bytes[320*240*3];
- static bool built=false;
+ static int built=-1;
  if(c.w!=320){
   c.rect(0,0,c.w,240,Ink);
-  for(int y=6;y<240;y+=8)for(int x=6;x<c.w;x+=8)c.pixel(x,y,0x9c5261,18);
+  for(int y=6;y<240;y+=8)for(int x=6;x<c.w;x+=8)c.pixel(x,y,nocturne_theme::Tone(0x9c5261),18);
   return;
  }
- if(!built){
+ if(built!=nocturne_theme::Current()){
   for(int x=0;x<320;++x)for(int y=0;y<240;++y){
    int color=basePixel(x,y);auto* p=bytes+3*(x*240+239-y);p[0]=color;p[1]=color>>8;p[2]=color>>16;
   }
-  built=true;
+  built=nocturne_theme::Current();
  }
  copyBgr(c,bytes,320);
 }
@@ -393,29 +473,31 @@ class Backdrop {
  // Dot edge approximation has 3 alpha levels (0,10,41), never quantizes
  // the final RGB color itself.
  int colors_[4][2][3][256];
- bool lutReady_;
+ int lutTheme_;
  // Shared scratch: menus and modal backdrops render serially on the
  // UI owner thread, so retain only the last composed BGR layer.
- struct Packed {uint8_t bytes[400*240*3];const Backdrop* owner=nullptr;};
+ struct Packed {uint8_t bytes[400*240*3];uint8_t luminance[N];const Backdrop* owner=nullptr;};
  static Packed& packed(){static Packed p;return p;}
  int cachedWidth_,cachedPhase_;
  static constexpr int FadeMs=180;
  static int screen(int a,int b){return 255-((255-a)*(255-b)+127)/255;}
  void buildLut(){
-  if(lutReady_)return;
+  if(lutTheme_==nocturne_theme::Current())return;
+  const int chroma=nocturne_theme::Tone(0xa01a36);
+  const int tone=nocturne_theme::Tone(0x5c1024), neutral=nocturne_theme::Tone(0x151016), dotColor=nocturne_theme::Tone(0x9c5261);
   for(int zone=0;zone<4;++zone)for(int g=0;g<256;++g){
    int contrast=clamp((g-128)*3/2+128,0,255);
    int r=mix8((Ink>>16)&255,contrast,140),gg=mix8((Ink>>8)&255,contrast,140),b=mix8(Ink&255,contrast,140);
-   if(zone&1){r=mix8(r,screen(r,0xA0),179);gg=mix8(gg,screen(gg,0x1A),179);b=mix8(b,screen(b,0x36),179);}
+   if(zone&1){r=mix8(r,screen(r,(chroma>>16)&255),179);gg=mix8(gg,screen(gg,(chroma>>8)&255),179);b=mix8(b,screen(b,chroma&255),179);}
    if(zone&2){r=mix8(r,(Ink>>16)&255,232);gg=mix8(gg,(Ink>>8)&255,232);b=mix8(b,Ink&255,232);}
    // Darken the open strip and enrich the carmine field, not the artwork.
-   const int base=zone&2?rgb(r,gg,b):mixColor(rgb(r,gg,b),zone&1?0x5c1024:0x151016,zone&1?67:95);
+   const int base=zone&2?rgb(r,gg,b):mixColor(rgb(r,gg,b),zone&1?tone:neutral,zone&1?67:95);
    for(int scan=0;scan<2;++scan)for(int dot=0;dot<3;++dot){
-    int col=dot?mixColor(base,0x9C5261,dot==2?19:5):base;
+    int col=dot?mixColor(base,dotColor,dot==2?19:5):base;
     colors_[zone][scan][dot][g]=scan?mixColor(col,0,22):col;
    }
   }
-  lutReady_=true;
+  lutTheme_=nocturne_theme::Current();cachedPhase_=-1;
  }
  int phase(uint64_t now)const{
   if(!fade_)return 255;
@@ -431,7 +513,7 @@ class Backdrop {
   }
  }
  public:
- Backdrop():key_(0),started_(0),valid_(false),present_(false),fade_(false),sourceW_(0),sourceH_(0),lutReady_(false),cachedWidth_(0),cachedPhase_(-1){} // zero image not needed before select
+ Backdrop():key_(0),started_(0),valid_(false),present_(false),fade_(false),sourceW_(0),sourceH_(0),lutTheme_(-1),cachedWidth_(0),cachedPhase_(-1){} // zero image not needed before select
  bool animating(uint64_t now)const{return fade_&&phase(now)<255;}
  int fadeProgress(uint64_t now)const{return phase(now);}
  void reset(){valid_=false;fade_=false;cachedPhase_=-1;}
@@ -469,17 +551,50 @@ class Backdrop {
   if(c.w>400)return;
   auto& packedFrame=packed();
   if(packedFrame.owner!=this||cachedWidth_!=c.w||cachedPhase_!=a){
-   int cut[Height],left[Height];for(int y=0;y<Height;++y){cut[y]=cutBoundary(y);left[y]=leftBoundary(y);}
-   for(int x=0;x<c.w;++x){
-    const int x400=c.w==400?x:x*400/c.w,xx=minv(CW-1,x400/2),rx=x400%8-2;
-    uint8_t* dst=packedFrame.bytes+720*x;
-    for(int y=239;y>=0;--y,dst+=3){
-     int off=(y/2)*CW+xx;
-     const int g=a==255?to_[off]:mix8(from_[off],to_[off],a);
-     const int zone=(x400>=cut[y]?1:0)|(x400<left[y]?2:0);
-     const int ry=y%8-2,d=rx*rx+ry*ry;
-     const int col=colors_[zone][y%5==0][d==0?2:d==1?1:0][g];
-     dst[0]=col;dst[1]=col>>8;dst[2]=col>>16;
+   // Each luminance sample contributes to a 2x2 block. Blend 24k samples
+   // once instead of recomputing the same blend for 96k output pixels.
+   const uint8_t* lum=to_;
+   if(a!=255){for(int i=0;i<N;++i)packedFrame.luminance[i]=uint8_t(mix8(from_[i],to_[i],a));lum=packedFrame.luminance;}
+   if(c.w==400){
+    // Native width: hoist all phase-independent geometry out of the
+    // 96k-pixel loop. styleOffset depends only on x%8 and y; the per-row
+    // boundary arrays stay in L1. Output bytes are identical to the
+    // generic path below, only with fewer operations per pixel.
+    static uint8_t styleOffset[8][Height];static bool styleReady=false;
+    if(!styleReady){
+     for(int r=0;r<8;++r){const int rx=r-2,dx2=rx*rx;
+      for(int y=0;y<Height;++y){const int ry=y%8-2,d=dx2+ry*ry;
+       const int dot=d==0?2:d==1?1:0;
+       styleOffset[r][y]=uint8_t((y%5==0?4:0)|dot);
+      }
+     }
+     styleReady=true;
+    }
+    int cut[Height],left[Height],row[Height];
+    for(int y=0;y<Height;++y){cut[y]=cutBoundary(y);left[y]=leftBoundary(y);row[y]=(y/2)*CW;}
+    for(int x=0;x<400;++x){
+     const int xx=x/2;const uint8_t* so=styleOffset[x&7];
+     uint8_t* dst=packedFrame.bytes+720*x;
+     for(int y=239;y>=0;--y,dst+=3){
+      const int g=lum[row[y]+xx];
+      const int zone=(x>=cut[y]?1:0)|(x<left[y]?2:0);
+      const int col=colors_[zone][so[y]>>2][so[y]&3][g];
+      dst[0]=col;dst[1]=col>>8;dst[2]=col>>16;
+     }
+    }
+   }else{
+    int cut[Height],left[Height],row[Height],dotY[Height],scan[Height];
+    for(int y=0;y<Height;++y){cut[y]=cutBoundary(y);left[y]=leftBoundary(y);row[y]=(y/2)*CW;int r=y%8-2;dotY[y]=r*r;scan[y]=y%5==0;}
+    for(int x=0;x<c.w;++x){
+     const int x400=x*400/c.w,xx=minv(CW-1,x400/2),rx=x400%8-2;
+     uint8_t* dst=packedFrame.bytes+720*x;
+     for(int y=239;y>=0;--y,dst+=3){
+      const int g=lum[row[y]+xx];
+      const int zone=(x400>=cut[y]?1:0)|(x400<left[y]?2:0);
+      const int d=rx*rx+dotY[y];
+      const int col=colors_[zone][scan[y]][d==0?2:d==1?1:0][g];
+      dst[0]=col;dst[1]=col>>8;dst[2]=col>>16;
+     }
     }
    }
    packedFrame.owner=this;cachedWidth_=c.w;cachedPhase_=a;
@@ -491,18 +606,19 @@ class Backdrop {
 template<class Canvas>
 void dots(Canvas& c,int base=Ink){
  fill(c,0,0,c.w,Height,base);
+ const int dot=nocturne_theme::Tone(0x9c5261);
  for(int y=2;y<Height;y+=5)for(int x=2;x<c.w;x+=5){
-  c.pixel(x,y,0x9C5261,41);
-  if(x>0)c.pixel(x-1,y,0x9C5261,41);
-  if(x+1<c.w)c.pixel(x+1,y,0x9C5261,41);
-  if(y>0)c.pixel(x,y-1,0x9C5261,41);
-  if(y+1<Height)c.pixel(x,y+1,0x9C5261,41);
+  c.pixel(x,y,dot,41);
+  if(x>0)c.pixel(x-1,y,dot,41);
+  if(x+1<c.w)c.pixel(x+1,y,dot,41);
+  if(y>0)c.pixel(x,y-1,dot,41);
+  if(y+1<Height)c.pixel(x,y+1,dot,41);
  }
 }
 // Segments at CSS skew(-20deg), 2 px gap; clamp actual percent; no data
 // is invented by this painter. Use overall width 148, h=5 for V4 hero.
 template<class Canvas>
-void segmented(Canvas& c,int x,int y,int w,int h,int pct,int segments=15,int color=Accent){
+void segmented(Canvas& c,int x,int y,int w,int h,int pct,int segments=15,int color=nocturne_theme::Tone(Accent)){
  if(w<=0||h<=0||segments<=0)return;
  segments=clamp(segments,1,64);pct=clamp(pct,0,100);
  const int gap=w>=segments*4?2:1,span=maxv(1,w-(segments-1)*gap);
@@ -510,7 +626,7 @@ void segmented(Canvas& c,int x,int y,int w,int h,int pct,int segments=15,int col
  for(int i=0;i<segments;++i){int l=x+i*gap+span*i/segments,r=x+i*gap+span*(i+1)/segments;
   // JS approved mock uses rounded segment count; no partial false fill.
   const Point p[]={{l+skew,y},{r+skew,y},{r,y+h},{l,y+h}};
-  polygon(c,p,i<(pct*segments+50)/100?color:MeterOff);
+  polygon(c,p,i<(pct*segments+50)/100?color:nocturne_theme::Tone(MeterOff));
  }
 }
 

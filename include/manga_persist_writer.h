@@ -77,36 +77,29 @@ class Writer {
   uint64_t submitIndex(const std::string &idxKey, const std::string &parent,
                        const std::string &chapter,
                        const std::vector<std::string> &urls) {
-    Job syncJob;
-    bool sync = false;
-    {
-      Lock g(&lock_);
-      for (size_t i = 0; i < jobs_.size(); ++i) {
-        if (jobs_[i].kind != Kind::Index) continue;
-        Job &j = jobs_[i];
-        j.idxKey = idxKey;
-        j.parent = parent;
-        j.chapter = chapter;
-        j.urls = urls;
-        return j.id;
-      }
-      Job j;
-      j.kind = Kind::Index;
-      j.id = ++seq_;
+    Lock g(&lock_);
+    for (size_t i = 0; i < jobs_.size(); ++i) {
+      if (jobs_[i].kind != Kind::Index) continue;
+      Job &j = jobs_[i];
       j.idxKey = idxKey;
       j.parent = parent;
       j.chapter = chapter;
       j.urls = urls;
-      if (!ensureThreadLocked()) {
-        syncJob = j;
-        sync = true;
-      } else {
-        jobs_.push_back(std::move(j));
-        return seq_;
-      }
+      return j.id;
     }
-    if (sync) return runSync(syncJob);
-    return 0;
+    // Page-URL indexes are reconstructible cache only. On memory-pressure
+    // thread creation failure do not run SD comparison/write on reader UI.
+    // Return jobs retain their synchronous durable fallback above.
+    if (!ensureThreadLocked()) return 0;
+    Job j;
+    j.kind = Kind::Index;
+    j.id = ++seq_;
+    j.idxKey = idxKey;
+    j.parent = parent;
+    j.chapter = chapter;
+    j.urls = urls;
+    jobs_.push_back(std::move(j));
+    return seq_;
   }
 
   void poll(std::vector<Result> &out) {

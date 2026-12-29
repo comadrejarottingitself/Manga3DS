@@ -13,6 +13,12 @@ bool Read(const CbzPageEntry &entry,std::vector<unsigned char>*,size_t cap,const
  if(calls==2)while(!cancel->load())std::this_thread::yield();
  return !cancel->load();
 }
+bool ReadShared(const CbzPageEntry &entry,SharedBytes *out,size_t cap,const std::atomic<bool> *cancel,Connection *c){
+ if(!out)return false;out->reset();std::vector<unsigned char> data;
+ if(!Read(entry,&data,cap,cancel,c))return false;
+ *out=std::make_shared<const std::vector<unsigned char>>(std::move(data));return true;
+}
+
 }
 int main(){
  Book::CbzState s;

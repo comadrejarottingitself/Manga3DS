@@ -4,7 +4,7 @@
 #include <string.h>
 namespace m3 {
 inline bool isWebp(const unsigned char *d,size_t n){
- return n>=16&&d[0]=='R'&&d[1]=='I'&&d[2]=='F'&&d[3]=='F'&&
+ return d&&n>=16&&d[0]=='R'&&d[1]=='I'&&d[2]=='F'&&d[3]=='F'&&
         d[8]=='W'&&d[9]=='E'&&d[10]=='B'&&d[11]=='P';
 }
 inline bool webpInfo(const unsigned char *d,size_t n,int *w,int *h){
@@ -33,8 +33,11 @@ inline bool webpInfo(const unsigned char *d,size_t n,int *w,int *h){
    *w=(int)((q[6]|(q[7]<<8))&0x3fff);*h=(int)((q[8]|(q[9]<<8))&0x3fff);
    return *w>0&&*h>0&&*w<=16384&&*h<=16384;
   }
-  size_t step=8+(size_t)sz+(sz&1);
-  if(step>left)break;
+  // Unknown chunk: bound payload and padding by subtraction before
+  // constructing the step. On ARM32, 0xfffffff8 + 8 wrapped to zero.
+  const size_t payloadLeft=left-8;
+  if(uint64_t(sz)>uint64_t(payloadLeft)||(sz&1u&&uint64_t(sz)==uint64_t(payloadLeft)))break;
+  const size_t step=8+(size_t)sz+(sz&1u);
   p+=step;left-=step;
  }
  return false;
@@ -42,8 +45,23 @@ inline bool webpInfo(const unsigned char *d,size_t n,int *w,int *h){
 inline bool validWebpBytes(const unsigned char *d,size_t n){
  if(!isWebp(d,n))return false;
  uint32_t riff=(uint32_t)d[4]|((uint32_t)d[5]<<8)|((uint32_t)d[6]<<16)|((uint32_t)d[7]<<24);
- if((size_t)riff+8>n||(size_t)riff+8<20)return false;
- int w=0,h=0;return webpInfo(d,n,&w,&h);
+ // Subtraction avoids unsigned overflow on the 32-bit ARM target.
+ if(riff<12||uint64_t(riff)>uint64_t(n-8))return false;
+ const size_t end=(size_t)riff+8;
+ size_t pos=12;bool imagePayload=false;
+ while(pos<end){
+  if(end-pos<8)return false;
+  const unsigned char *c=d+pos;
+  const uint32_t len=(uint32_t)c[4]|((uint32_t)c[5]<<8)|
+    ((uint32_t)c[6]<<16)|((uint32_t)c[7]<<24);
+  pos+=8;
+  const size_t left=end-pos;
+  if(uint64_t(len)>uint64_t(left)||(len&1u&&uint64_t(len)==uint64_t(left)))return false;
+  if((!memcmp(c,"VP8 ",4)&&len>=10)||(!memcmp(c,"VP8L",4)&&len>=5)||
+     (!memcmp(c,"ANMF",4)&&len>=16))imagePayload=true;
+  pos+=(size_t)len+(len&1u);
+ }
+ int w=0,h=0;return imagePayload&&webpInfo(d,end,&w,&h);
 }
 inline bool hasJpegEoi(const unsigned char *d,size_t n){
  if(!d||n<4)return false;
@@ -76,6 +94,7 @@ inline bool hasPngIend(const unsigned char *d,size_t n){
 // A body counts as a complete image only when the transfer finished the file:
 // JPEG needs EOI, PNG needs IEND and WEBP must parse. GIF has no marker.
 inline bool imageCompleteBytes(const unsigned char *d,size_t n){
+ if(!d)return false;
  bool jpg=n>=3&&d[0]==0xff&&d[1]==0xd8&&d[2]==0xff;
  bool png=n>=8&&d[0]==0x89&&d[1]=='P'&&d[2]=='N'&&d[3]=='G'&&d[4]=='\r'&&d[5]=='\n'&&d[6]==0x1a&&d[7]=='\n';
  bool webp=isWebp(d,n);

@@ -1,4 +1,6 @@
 #include "formats/common/fixed_layout_gpu_upload.h"
+#include "manga_online.h"
+#include <new>
 #include "formats/cbz/cbz_decode.h"
 #include "formats/cbz/cbz_state.h"
 #include "formats/djvu/djvu_document.h"
@@ -19,6 +21,10 @@ struct FixtureState : Book::CbzState {
 };
 static int reads = 0, decodes = 0, max_decode_zoom = 99;
 static bool fail_read=false, fail_scale=false;
+static int shared_reads=0;
+static manga_online::SharedBytes shared_fixture;
+static const unsigned char *expected_input=nullptr;
+static manga_online::Connection *expected_transport=nullptr;
 static std::vector<int> attempted_zooms;
 CbzArchiveReader::CbzArchiveReader() : archive_(nullptr) {}
 CbzArchiveReader::~CbzArchiveReader() {}
@@ -27,8 +33,9 @@ bool CbzArchiveReader::Read(const std::string &, const CbzPageEntry &, std::vect
 }
 const char *GetLastCbzArchiveError() { return "read failed"; }
 const char *GetLastCbzDecodeError() { return "decode failed"; }
-bool DecodeCbzPageImageWithContext(const std::vector<unsigned char> &, int z, int, int, CbzDecodedPage *d, fz_context **, const raster_image::Rgb8Sink *, bool) {
+bool DecodeCbzPageImageWithContext(const std::vector<unsigned char> &bytes, int z, int, int, CbzDecodedPage *d, fz_context **, const raster_image::Rgb8Sink *, bool) {
   ++decodes; attempted_zooms.push_back(z);
+  if(expected_input)assert(bytes.data()==expected_input);
   if (z > max_decode_zoom) return false;
   d->original_width = 600; d->original_height = 900;
   d->source_bitmap.width = z < 4 ? 400 : 600;
@@ -42,7 +49,17 @@ bool ScaleCbzBitmap(const CbzBitmap &, int w, int h, bool, CbzBitmap *o) {
 }
 // DjVu is not exercised here; the archive path under test never sets djvu.
 bool DecodeDjvuPage(DjvuDocument *, int, int, int, int, CbzDecodedPage *, int *) { return false; }
-namespace manga_online { bool IsVirtual(const std::string &p) { return p.compare(0,14,"manga-online:/")==0; } }
+namespace manga_online {
+bool IsVirtual(const std::string &p) { return p.compare(0,14,"manga-online:/")==0; }
+Connection::~Connection(){}
+bool ReadShared(const CbzPageEntry &,SharedBytes *out,size_t cap,const std::atomic<bool> *,Connection *transport){
+ ++shared_reads; assert(transport && transport->singleIdle);
+ if(expected_transport)assert(transport==expected_transport);else expected_transport=transport;
+ if(fail_read){out->reset();return false;}
+ assert(shared_fixture && shared_fixture->size()<=cap);
+ *out=shared_fixture;return true;
+}
+}
 #include "cbz_source_under_test.inc"
 static void TestInitialFitKeepsEveryCorner() {
   Book::CbzState state;
@@ -219,4 +236,25 @@ int main() {
   assert(!EnsureCbzSourceLoaded(&errors, 2, 0));
   assert(reads == before_invalid);
   puts("PASS: CBZ source reuse, bounded fallback, and cache preservation on failures");
+  // Synchronous online loads borrow the payload, reuse the bounded transport,
+  // and do not read or decode the already-resident page again.
+  {
+    FixtureState o;o.archive_path="manga-online:/fixture.cbz";
+    shared_fixture=std::make_shared<const std::vector<unsigned char>>(1024*1024,7);
+    expected_input=shared_fixture->data();
+    const int legacy=reads, initial=shared_reads;
+    assert(EnsureCbzSourceLoaded(&o,0,3));
+    assert(shared_reads==initial+1 && reads==legacy);
+    assert(shared_fixture.use_count()==1 && o.sync_online_connection==expected_transport);
+    const int decoded=decodes;
+    assert(EnsureCbzSourceLoaded(&o,0,3) && decodes==decoded && shared_reads==initial+1);
+    assert(EnsureCbzSourceLoaded(&o,1,3));
+    assert(shared_reads==initial+2 && reads==legacy && shared_fixture.use_count()==1);
+    fail_read=true;assert(!EnsureCbzSourceLoaded(&o,0,3));
+    assert(o.failed_page==0 && o.last_error=="Network or decode failed");
+    fail_read=false;expected_input=nullptr;expected_transport=nullptr;shared_fixture.reset();
+    delete o.sync_online_connection;o.sync_online_connection=nullptr;
+    puts("PASS synchronous online cold/turn/resident/failure, exact immutable payload pointer, same bounded transport, no retained reader reference");
+  }
+
 }

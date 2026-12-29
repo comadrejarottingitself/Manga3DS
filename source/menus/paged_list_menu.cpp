@@ -1,3 +1,4 @@
+#include "reader/manga_reader_copy.h"
 /*
     3dslibris - paged_list_menu.cpp
     New shared menu module for the 3DS port by Rigle.
@@ -14,6 +15,7 @@
 #include <stdio.h>
 
 #include "book/book.h"
+#include "manga_progress.h"
 #include "book/book_renderer.h"
 #include "ui/button.h"
 #include "visual/nocturne_legacy_ui.h"
@@ -216,7 +218,8 @@ void PagedListMenu::Draw() {
   // space with the rows.
   char label[32];
   u16 total_pages = page_sizes.empty() ? GetPageCount() : (u16)page_sizes.size();
-  snprintf(label, sizeof(label), "Pg %d/%d", GetCurrentPage(), total_pages);
+  const bool cbz=current_book_ && current_book_->IsCbz();
+  snprintf(label, sizeof(label), m3::readercopy::Current(cbz,"Pg %d/%d"), GetCurrentPage(), total_pages);
   const bool saved_wrap = ts->IsAutoWrapEnabled();
   const int saved_margin_right = ts->margin.right;
   ts->SetAutoWrapEnabled(false);
@@ -229,11 +232,17 @@ void PagedListMenu::Draw() {
   ts->SetAutoWrapEnabled(saved_wrap);
 
   LayoutFooterButtons();
-  if (page > 0)
-    buttonprev->DrawNocturne(ts->screenright);
-  buttonprefs->DrawNocturne(ts->screenright);
-  if (page < GetPageCount() - 1)
-    buttonnext->DrawNocturne(ts->screenright);
+  auto footer=[&](Button *b,const char*key){
+    const bool autoIcon=cbz && b->GetIcon()==UI_BUTTON_ICON_NONE;
+    if(autoIcon)b->SetIcon(UiButtonSkin_IconFromLabel(key));
+    b->Label(m3::readercopy::Current(cbz,key));
+    b->DrawNocturne(ts->screenright);
+    if(autoIcon)b->ClearIcon();
+    b->Label(key);
+  };
+  if (page > 0) footer(buttonprev,"prev");
+  footer(buttonprefs,"back");
+  if (page < GetPageCount() - 1) footer(buttonnext,"next");
 
   nocturne_legacy::end(ts);
   ts->SetColorMode(savedColorMode);
@@ -442,6 +451,7 @@ void PagedListMenu::ActivateSelected() {
   // Chapter/bookmark jumps are undoable with the reader's back action.
   if (!book->IsFixedLayout() && target_page != book->GetPosition())
     book->GetNavBackStack().Push((u16)book->GetPosition());
+  m3::legacyWebpResume().navigated(book->GetFileName(),book->GetPosition(),target_page,book->GetPageCount());
   book->SetPosition(target_page);
   context_.ShowCurrentBookView();
   book_renderer::DrawCurrentView(book, ts);

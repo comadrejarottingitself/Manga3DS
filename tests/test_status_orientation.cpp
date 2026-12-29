@@ -19,6 +19,9 @@ static const int TEXT_STYLE_BROWSER = 1;
 
 #include "reader/back_stack.h"
 #include "reader/reader_controls.h"
+#include "reader/manga_reader_copy.h"
+#include "manga_reader_options.h"
+namespace m3 { locale::Lang UiLanguage(){return locale::Lang::En;} }
 struct Page {
   enum { IMAGE = 1 };
   struct Selectable { int kind, href_id; };
@@ -27,7 +30,8 @@ struct Page {
 };
 
 struct Book {
-  bool fixed = false;
+  bool fixed = false, cbz = false;
+  struct CbzState { bool loading_placeholder = false; } cbz_state;
   reader::BackStack back;
   reader::BackStack &GetNavBackStack() { return back; }
   const reader::BackStack &GetNavBackStack() const { return back; }
@@ -35,8 +39,9 @@ struct Book {
   Page page;
   std::list<unsigned short> bookmarks;
   std::list<unsigned short> &GetBookmarks() { return bookmarks; }
-  bool IsPdf() const { return fixed; }
-  bool IsCbz() const { return false; }
+  bool IsPdf() const { return fixed && !cbz; }
+  bool IsCbz() const { return cbz; }
+  const CbzState *GetCbzState() const { return cbz ? &cbz_state : nullptr; }
   bool IsFixedLayout() const { return fixed; }
   bool HasReadingPaceEstimate() const { return false; }
   int EstimateRemainingBookMinutes() const { return -1; }
@@ -112,7 +117,6 @@ void FormatBatteryString(char *out, size_t size, u8 percent, bool, bool) {
 }
 }
 
-static const char *kOpeningStatusLabel = "opening";
 #include "status_orientation_under_test.inc"
 namespace app_flow_utils {
 #include "status_snapshot_under_test.inc"
@@ -234,6 +238,31 @@ int main() {
     hud.UpdateStatus();
     test::ExpectStrEq("landscape reflow HUD marks bookmark",
                       reflow_app.ts->printed.back().value.c_str(), "3/10*");
+  }
+  // Loading must not paint light HUD bars over the temporary dark surfaces.
+  // Clearing the render-only flag forces the same-page HUD to resume.
+  for (auto orientation : {orientation_utils::ORIENT_LANDSCAPE,
+                           orientation_utils::ORIENT_TURNED_LEFT}) {
+    App loading_app;
+    Book cbz;
+    cbz.cbz = cbz.fixed = true;
+    cbz.orientation = orientation;
+    loading_app.book = &cbz;
+    loading_app.mode = AppMode::Book;
+    loading_app.ts->orientation = orientation;
+    StatusController hud(loading_app);
+    hud.UpdateStatus();
+    const auto previous = loading_app.ts->cleared.size();
+    test::ExpectEq("ready CBZ clock and page", previous, 2);
+    cbz.cbz_state.loading_placeholder = true;
+    hud.RequestStatusRedraw();
+    hud.UpdateStatus();
+    hud.UpdateStatus();
+    test::ExpectEq("waiting surfaces keep dark pixels", loading_app.ts->cleared.size(), previous);
+    cbz.cbz_state.loading_placeholder = false;
+    hud.UpdateStatus();
+    test::ExpectEq("same-page HUD returns on ready draw", loading_app.ts->cleared.size(), previous + 2);
+    test::ExpectStrEq("ready CBZ page counter restored", loading_app.ts->printed.back().value.c_str(), "3/10");
   }
   CheckBatteryRefreshBudget();
   return 0;

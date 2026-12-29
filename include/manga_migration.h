@@ -355,10 +355,38 @@ inline string WorkForUrl(uid::Library &lib, const string &url) {
 // favorites are not resurrected; new legacy data after a migration is adopted.
 inline bool ReconcileLegacy(uid::Library &lib, const LegacyInputs &in, Report &report) {
   bool changed = false;
+  // A normal boot already knows almost every legacy ref. Index exact
+  // identities in the same ordered work traversal as WorkForUrl. Pointers
+  // borrow immutable strings only while no ref mutation is possible. The
+  // native toolchain builds this file in C++11 mode.
+  struct TextLess { bool operator()(const string *a,const string *b) const { return *a < *b; } };
+  map<const string*,const string*,TextLess> known;
+  // Small/empty legacy lists don't justify building an index.
+  bool indexed = in.history.size() + in.saved.size() + in.refFiles.size() + in.downloads.size() >= 16;
+  size_t scanned = 0;
+  if (indexed) for (const auto &kv : lib.works) {
+    for (const auto &r : kv.second.refs) {
+      if (++scanned > 4000) { indexed = false; break; }
+      known.emplace(&r.url, &kv.first); // first matching work ID wins
+    }
+    if (!indexed) break;
+  }
+  auto disableIndex = [&](){ known.clear(); indexed = false; };
+  if (!indexed) disableIndex();
+  auto workFor = [&](const string &url)->string {
+    if (indexed) {
+      auto it = known.find(&url);
+      if (it != known.end()) return *it->second;
+      // A new work/ref could change identities (or replace a work on an
+      // ID collision). Drop pointers before the original mutating path.
+      disableIndex();
+    }
+    return WorkForUrl(lib, url);
+  };
   for (auto it = in.history.rbegin(); it != in.history.rend(); ++it) {
     const string &u = *it;
     if (u.empty() || !starts(u, "https://") || !series(u, base(u))) continue;
-    const string id = WorkForUrl(lib, u);
+    const string id = workFor(u);
     if (id.empty()) continue;
     auto &h = lib.works[id].history;
     if (std::find(h.begin(), h.end(), u) == h.end()) {
@@ -369,7 +397,7 @@ inline bool ReconcileLegacy(uid::Library &lib, const LegacyInputs &in, Report &r
   }
   for (const auto &u : in.saved) {
     if (u.empty() || !starts(u, "https://") || !series(u, base(u))) continue;
-    const string id = WorkForUrl(lib, u);
+    const string id = workFor(u);
     if (id.empty()) continue;
     auto &f = lib.works[id].favorites;
     if (std::find(f.begin(), f.end(), u) == f.end()) {
@@ -380,12 +408,13 @@ inline bool ReconcileLegacy(uid::Library &lib, const LegacyInputs &in, Report &r
   }
   for (const auto &u : in.refFiles) {
     if (u.empty() || !starts(u, "https://") || !series(u, base(u))) continue;
-    bool exists = false;
-    for (const auto &kv : lib.works)
-      for (const auto &r : kv.second.refs)
-        if (r.url == u) { exists = true; break; }
+    bool exists = indexed && known.find(&u) != known.end();
+    if (!indexed)
+      for (const auto &kv : lib.works)
+        for (const auto &r : kv.second.refs)
+          if (r.url == u) { exists = true; break; }
     if (exists) continue;
-    const string id = WorkForUrl(lib, u);
+    const string id = workFor(u);
     if (!id.empty()) {
       changed = true;
       report.notes += " legacy-ref";
@@ -399,13 +428,14 @@ inline bool ReconcileLegacy(uid::Library &lib, const LegacyInputs &in, Report &r
     if (!online) {
       // Offline file: keep it reachable without inventing a URL.
       if (!DownloadKnown(lib, kv.first)) {
+        disableIndex();
         AttachLocalDownload(lib, kv.first, di < in.downloadChapters.size() ? in.downloadChapters[di] : "");
         changed = true;
         report.notes += " legacy-local-download";
       }
       continue;
     }
-    const string id = WorkForUrl(lib, kv.second);
+    const string id = workFor(kv.second);
     if (id.empty()) continue;
     auto &w = lib.works[id];
     auto diIt = std::find(w.downloads.begin(), w.downloads.end(), kv.first);

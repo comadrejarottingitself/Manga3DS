@@ -29,7 +29,7 @@ static bool set(Marker&m,Phase p,int lesson=0){
  Marker next(p,lesson);if(!save(Key,serialize(next))){notice("Error de escritura");return false;}m=next;return true;
 }
 static bool settled(const List&v){return v==List({"2","complete"});}
-static const char* nativeLanguage(Lang l){return l==Lang::Ru?"Русский":l==Lang::En?"English":"Español";}
+static const char* nativeLanguage(Lang l){return l==Lang::Ru?"Русский":l==Lang::En?"English":l==Lang::Fr?"Français":l==Lang::PtBr?"Português (Brasil)":l==Lang::It?"Italiano":"Español";}
 static List contentOptions(){return{"Español  (LeerCapítulo, InManga)","English  (MangaKatana, MangaPill)","Русский  (ReManga, MangaLib)"};}
 static bool chooseUi(){
  const auto&langs=locale::AvailableUiLanguages();if(langs.empty())return false;
@@ -43,7 +43,7 @@ static bool chooseUi(){
 static bool chooseContent(){
  const Lang suggested=locale::MigrateContent(load("contentLang"),load("source2"),load("source"),{locale::Code(uiLang)});
  int pos=suggested==Lang::En?1:suggested==Lang::Ru?2:0;
- int selected=pick("Idioma del contenido / Content language",contentOptions(),pos,"A  OK");
+ int selected=pick("Idioma de lectura",contentOptions(),pos,"A  Elegir    B  Atras");
  if(selected<0||stop)return false;
  const Lang chosen=selected==2?Lang::Ru:selected==1?Lang::En:Lang::Es;
  if(!save("contentLang",{locale::Code(chosen)})){notice("Error de escritura");return false;}
@@ -115,7 +115,7 @@ static void initLocale(){
  if(localeReady)return;
  const List ui=load("language"),content=load("contentLang"),tour=load("nocturneTutorial"),raw=load(onboarding::Key);
  Lang value=Lang::Es;
- languageReady=locale::parseContentCode(ui,value)&&locale::UiLanguageAvailable(value);
+ languageReady=locale::parseUiCode(ui,value);
  if(languageReady)setUiLang(value);
  contentReady=locale::parseContentCode(content,value);if(contentReady)contentLanguage=value;
  onboarding::Marker marker=onboarding::parse(raw);

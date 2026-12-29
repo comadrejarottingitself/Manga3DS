@@ -88,8 +88,8 @@ int main(int argc,char**argv){const char*p=argc==2?argv[1]:std::getenv("CONTROLS
  // Verify format recovery at entry without raw framebuffer access.
  formats[0]=GSP_RGB565_OES;formats[1]=GSP_RGB565_OES;int r=repairs;SettingsController guarded;guarded.ShowControlsView();
  CHECK(repairs==r+2&&formats[0]==GSP_BGR8_OES&&formats[1]==GSP_BGR8_OES);
- const char *names[]={"es","en","ru"};
- for(int l=0;l<3;++l){
+ const char *names[]={"es","en","ru","fr","pt-br","it"};
+ for(int l=0;l<6;++l){
   m3::fixture_lang=static_cast<m3::locale::Lang>(l);SettingsController c;c.app_.reader_layout.orientation=ORIENT_LANDSCAPE;
   c.ShowControlsView();CHECK(!tap(c,20,34+21*4+10)&&c.controls_selected_==4); // zoom in
   c.app_.prefs->b.keys[(unsigned)CustomReaderAction::PAGE_PREV]=PhysKey::KEY_B;

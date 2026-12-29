@@ -4,6 +4,7 @@
 #pragma once
 #include <string>
 #include <vector>
+#include <memory>
 #include <stddef.h>
 #include "formats/cbz/cbz_types.h"
 namespace manga_online {
@@ -14,6 +15,8 @@ inline bool IsOnlineFolder(const char *folder) {
 // Owned by one worker thread for the lifetime of a chapter.
 struct Connection {
  void *handle = nullptr;
+ // A synchronous reader retains at most one idle socket on low-memory devices.
+ bool singleIdle = false;
  Connection() = default;
  ~Connection();
  Connection(const Connection&) = delete;
@@ -55,5 +58,8 @@ inline bool AdoptTransfer(AdoptedTransferSource &src) {
 bool Index(const std::string &path, std::vector<CbzPageEntry> *entries);
 bool Prime15(const std::string &chapter,const std::string &url,std::string data);
 bool CachedPage(const CbzPageEntry &entry);
+using SharedBytes = std::shared_ptr<const std::vector<unsigned char>>;
+// Reader gets immutable ownership; safe across cache eviction and Prepare.
+bool ReadShared(const CbzPageEntry &entry, SharedBytes *out,size_t max_bytes,const std::atomic<bool> *cancelFlag=nullptr, Connection *connection=nullptr);
 bool Read(const CbzPageEntry &entry, std::vector<unsigned char> *out, size_t max_bytes, const std::atomic<bool> *cancelFlag=nullptr, Connection *connection=nullptr);
 }

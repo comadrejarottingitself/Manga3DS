@@ -35,7 +35,7 @@ extern "C" {
 
 namespace {
 
-static char g_last_cbz_decode_error[192] = "";
+static thread_local char g_last_cbz_decode_error[192] = "";
 
 struct CbzDecodeTargetSize {
   int width;
@@ -231,6 +231,10 @@ bool DecodeWebpPage(const std::vector<unsigned char> &bytes, int max_zoom_index,
     ClearDecodedPage(out);
     return false;
   }
+  // GPU-only success must still describe the resident raster geometry.
+  // CbzSourceRenderable uses these dimensions even when CPU pixels are empty.
+  out->source_bitmap.width = target.width;
+  out->source_bitmap.height = target.height;
 #ifdef __3DS__
   if (sink && sink->consume) {
     const raster_image::Rgb8View view = {rgb.data(), rgb.size(), target.width,
@@ -240,19 +244,60 @@ bool DecodeWebpPage(const std::vector<unsigned char> &bytes, int max_zoom_index,
 #else
   (void)sink;
 #endif
-  out->source_bitmap.width = target.width;
-  out->source_bitmap.height = target.height;
   out->source_bitmap.pixels.resize((size_t)target.width * (size_t)target.height);
   uint16_t *dst = out->source_bitmap.pixels.data();
   for (size_t i = 0, n = (size_t)target.width * (size_t)target.height; i < n; ++i) {
-    dst[i] = RGB565FromU8((float)rgb[i * 3], (float)rgb[i * 3 + 1],
-                          (float)rgb[i * 3 + 2]);
+    // Byte channels are already in [0,255]. Integer packing is exactly the
+    // same truncated RGB565 value as the general floating-point converter.
+    dst[i] = (uint16_t)(((uint16_t)(rgb[i * 3] >> 3) << 11) |
+                        ((uint16_t)(rgb[i * 3 + 1] >> 2) << 5) |
+                        (uint16_t)(rgb[i * 3 + 2] >> 3));
   }
   return true;
 }
 #endif
 
 #ifdef __3DS__
+
+template<int Components>
+static void SubsampleCbzEven2x(unsigned char *samples,int width,int height,int stride) {
+  unsigned char *dst=samples;
+  for(int row=0;row<height;row+=2){
+    const unsigned char *a=samples+(size_t)row*stride;
+    const unsigned char *b=a+stride;
+    for(int col=0;col<width;col+=2){
+      for(int k=0;k<Components;++k)
+        dst[k]=(unsigned char)((a[k]+a[k+Components]+b[k]+b[k+Components])>>2);
+      dst+=Components;
+      a+=2*Components;
+      b+=2*Components;
+    }
+  }
+}
+static bool TrySubsampleCbz2x(fz_context *ctx,fz_pixmap *pixmap,int factor) {
+  if(factor!=1 || !pixmap || !pixmap->samples ||
+     pixmap->w<2 || pixmap->h<2 || (pixmap->w&1) || (pixmap->h&1) ||
+     pixmap->n<1 || pixmap->n>4 || pixmap->w>INT_MAX/pixmap->n ||
+     pixmap->stride>INT_MAX || !(pixmap->flags&FZ_PIXMAP_FLAG_FREE_SAMPLES) ||
+     pixmap->stride<(ptrdiff_t)pixmap->w*pixmap->n ||
+     (size_t)pixmap->h>SIZE_MAX/(size_t)pixmap->stride)
+    return false;
+  const int width=pixmap->w,height=pixmap->h,stride=(int)pixmap->stride;
+  switch(pixmap->n){
+    case 1:SubsampleCbzEven2x<1>(pixmap->samples,width,height,stride);break;
+    case 2:SubsampleCbzEven2x<2>(pixmap->samples,width,height,stride);break;
+    case 3:SubsampleCbzEven2x<3>(pixmap->samples,width,height,stride);break;
+    case 4:SubsampleCbzEven2x<4>(pixmap->samples,width,height,stride);break;
+    default:return false;
+  }
+  pixmap->w=width/2;
+  pixmap->h=height/2;
+  pixmap->stride=(size_t)pixmap->w*pixmap->n;
+  // Same compacting realloc and metadata as fz_subsample_pixmap.
+  pixmap->samples=(unsigned char*)fz_realloc(ctx,pixmap->samples,
+                           (size_t)pixmap->h*pixmap->stride);
+  return true;
+}
 
 // libjpeg's smallest DCT scale (1/8) keeps only DC coefficients.
 const int kDcOnlyMinL2Factor = 3;
@@ -366,7 +411,7 @@ bool DecodeImageToBitmapWithMuPdf(const std::vector<unsigned char> &bytes,
                        fixed_perf::Now() - pixmap_start, 1, 0,
                        fz_pixmap_width(ctx, pixmap), fz_pixmap_height(ctx, pixmap));
     const uint64_t subsample_start = fixed_perf::Now();
-    if (l2factor > 0)
+    if (l2factor > 0 && !TrySubsampleCbz2x(ctx, pixmap, l2factor))
       fz_subsample_pixmap(ctx, pixmap, l2factor);
     fixed_perf::Record(&bytes, -1, max_zoom_index, "cbz.decode_subsample",
                        fixed_perf::Now() - subsample_start, 1, 0,

@@ -52,7 +52,7 @@ int main(int argc,char**argv){using namespace m3;assert(argc==2);std::string out
    ITour::State s(false,step);frame(lang,s,1000);capture(out,"lesson_"+tag+"_"+to_string(step+1)+"_initial");auto before=bottom;
    switch(step){case ITour::Explore:ITour::update(s,key(ITour::Right),1010);break;case ITour::Tabs:ITour::update(s,key(ITour::L),1010);break;case ITour::Search:ITour::update(s,key(ITour::X),1010);break;case ITour::ReadModes:ITour::update(s,key(ITour::Down|ITour::Right),1010);break;case ITour::Favorite:ITour::update(s,key(ITour::X),1010);break;case ITour::Download:ITour::update(s,key(ITour::Y,ITour::Y),1010);ITour::update(s,key(0),1140);break;default:ITour::update(s,key(ITour::Right),1010);break;}
    for(unsigned at:{1140u,1180u,1300u}){frame(lang,s,at);capture(out,"lesson_"+tag+"_"+to_string(step+1)+"_act_"+to_string(at));}
-   assert(bottom!=before&&s.practiced);
+   if(step!=ITour::Support)assert(bottom!=before&&s.practiced);else assert(!s.practiced);
    if(step==ITour::ReadModes){for(int mode=0;mode<4;mode++){s.focus=mode;frame(lang,s,1450+mode*300);capture(out,"mode_"+tag+"_"+to_string(mode));}}
    if(step==ITour::Download){ITour::update(s,key(ITour::Y,ITour::Y),1400);ITour::update(s,key(0,ITour::Y),1800);assert(s.multi);frame(lang,s,1800);capture(out,"download_"+tag+"_multi");ITour::update(s,key(ITour::Right),1850);ITour::update(s,key(ITour::A),1860);assert(s.count()==2);frame(lang,s,1910);capture(out,"download_"+tag+"_marked");ITour::update(s,key(ITour::Y),2000);assert(s.queued&&!s.multi);frame(lang,s,2060);capture(out,"download_"+tag+"_queue_sample");}
    // Warm exact state only, separate from locale/page-entry allocations.
@@ -66,7 +66,7 @@ int main(int argc,char**argv){using namespace m3;assert(argc==2);std::string out
 #endif
   }
  }
- printf("Rendered all 7 lessons in all 3 languages and staged greeting, exercised offline practice controls and true native pixels.\n");printf("Warm scene paints: %llu frames, %llu observed allocations, %.3f ms/frame host only\n",(unsigned long long)paints,(unsigned long long)allocs,drawMs/paints);guards();
+ printf("Rendered all 8 lessons in all 3 languages and staged greeting, exercised offline practice controls and true native pixels.\n");printf("Warm scene paints: %llu frames, %llu observed allocations, %.3f ms/frame host only\n",(unsigned long long)paints,(unsigned long long)allocs,drawMs/paints);guards();
 #ifdef COUNT_UI_ALLOCS
  assert(allocs==0);
 #endif

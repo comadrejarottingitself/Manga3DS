@@ -1,138 +1,147 @@
 {
-  "status": "original approved, twelve cleaned candidate old poses, not new final animation art",
-  "width": 136,
-  "height": 136,
-  "bytes": 241408,
+  "status": "approved master and hand-derived pose variants; shared base and exact sparse replacements",
+  "master_sha256": "5db71fa370fa6629bd6e63860aa212cae5bc9b4f44a357fce4177db7b6a25f14",
+  "bytes": 88360,
   "poses": [
     {
       "pose": "Original",
-      "origin": "assets/nocturne_original/mascota_original.webp",
-      "input_sha256": "c3d02e8d0a8ef257cf758a10d378f4d1b1b50520fcb910b00487929f42444757",
-      "native_size": [
-        136,
-        136
-      ],
-      "bytes": 24928
+      "size": 136,
+      "storage": "Run",
+      "entries": 5464,
+      "bytes": 21856
     },
     {
       "pose": "Reading",
-      "origin": "assets/nocturne_candidate/reading.png",
-      "input_sha256": "c9221e0d5039ea662a95d5c3e94fb3890933cbe69dcd89c4bb99c9c2e11a9e1e",
-      "native_size": [
-        136,
-        136
-      ],
-      "bytes": 17380
+      "size": 136,
+      "storage": "Patch",
+      "entries": 134,
+      "bytes": 536
     },
     {
       "pose": "Welcome",
-      "origin": "assets/nocturne_candidate/welcome.png",
-      "input_sha256": "ff9230ccea50a2b6e7d697ef35c7acc460408608fa7a5057f5838e032772cb7f",
-      "native_size": [
-        136,
-        136
-      ],
-      "bytes": 17448
+      "size": 136,
+      "storage": "Run",
+      "entries": 5489,
+      "bytes": 21956
     },
     {
       "pose": "Talk",
-      "origin": "assets/nocturne_candidate/talk.png",
-      "input_sha256": "a1dc86c1978ef34ddcd493f696897f090957490f1bcb01d1b0ad0834f3d61aba",
-      "native_size": [
-        136,
-        136
-      ],
-      "bytes": 16216
+      "size": 136,
+      "storage": "Patch",
+      "entries": 102,
+      "bytes": 408
     },
     {
       "pose": "Smile",
-      "origin": "assets/nocturne_candidate/smile.png",
-      "input_sha256": "ae7a456c5059f700e0263ef078373aa99fff234a94e9444c9bcedfa3cb8388ed",
-      "native_size": [
-        136,
-        136
-      ],
-      "bytes": 14992
+      "size": 136,
+      "storage": "Patch",
+      "entries": 282,
+      "bytes": 1128
     },
     {
       "pose": "Surprise",
-      "origin": "assets/nocturne_candidate/surprise.png",
-      "input_sha256": "018bd4f1a9122a6423a01c13d877c1eaa0779846840ec1375dc8f84f1dc21369",
-      "native_size": [
-        136,
-        136
-      ],
-      "bytes": 15840
+      "size": 136,
+      "storage": "Patch",
+      "entries": 128,
+      "bytes": 512
     },
     {
       "pose": "Think",
-      "origin": "assets/nocturne_candidate/think.png",
-      "input_sha256": "c2a8d0c165c18c9f8566b216e02e06a79ee69683e493709b23e8538c0e1955fb",
-      "native_size": [
-        136,
-        136
-      ],
-      "bytes": 19772
+      "size": 136,
+      "storage": "Patch",
+      "entries": 121,
+      "bytes": 484
     },
     {
       "pose": "Left",
-      "origin": "assets/nocturne_candidate/left.png",
-      "input_sha256": "51713a24f0eaa4f3ad3024946f2f9ac0c7e163753fa1ec29504550c2714ff5a8",
-      "native_size": [
-        136,
-        136
-      ],
-      "bytes": 17532
+      "size": 136,
+      "storage": "Patch",
+      "entries": 134,
+      "bytes": 536
     },
     {
       "pose": "Right",
-      "origin": "assets/nocturne_candidate/right.png",
-      "input_sha256": "1a18fa20a43f90756e0447ac93049c7210d11c645ea1ae126a60680f09e35511",
-      "native_size": [
-        136,
-        136
-      ],
-      "bytes": 17508
+      "size": 136,
+      "storage": "Patch",
+      "entries": 93,
+      "bytes": 372
     },
     {
       "pose": "Celebrate",
-      "origin": "assets/nocturne_candidate/celebrate.png",
-      "input_sha256": "655b5268b3ed5508c203bdbfc2fa761c3fc3e91e7c35df05e94b258cf178ce40",
-      "native_size": [
-        136,
-        136
-      ],
-      "bytes": 16748
+      "size": 136,
+      "storage": "Run",
+      "entries": 5668,
+      "bytes": 22672
     },
     {
       "pose": "Sad",
-      "origin": "assets/nocturne_candidate/sad.png",
-      "input_sha256": "5b9d2b27ec9f93990b1054cbc61cca3cb534e4dcd395008663cce8f7d9d49209",
-      "native_size": [
-        136,
-        136
-      ],
-      "bytes": 18524
+      "size": 136,
+      "storage": "Patch",
+      "entries": 136,
+      "bytes": 544
     },
     {
       "pose": "Sleep",
-      "origin": "assets/nocturne_candidate/sleep.png",
-      "input_sha256": "1dc0b134fd92325484ed7d0f44507a962f01701c4bc9b296ac092315d2a55b20",
-      "native_size": [
-        136,
-        136
-      ],
-      "bytes": 23340
+      "size": 136,
+      "storage": "Patch",
+      "entries": 282,
+      "bytes": 1128
     },
     {
       "pose": "Page",
-      "origin": "assets/nocturne_candidate/page.png",
-      "input_sha256": "13b0d2f871446b3b4f134cd42239abcc4196087badffc94451e17ccd7aff3544",
-      "native_size": [
-        136,
-        136
-      ],
-      "bytes": 21180
+      "size": 136,
+      "storage": "Patch",
+      "entries": 200,
+      "bytes": 800
+    },
+    {
+      "pose": "Blink",
+      "size": 136,
+      "storage": "Patch",
+      "entries": 282,
+      "bytes": 1128
+    },
+    {
+      "pose": "Original",
+      "size": 80,
+      "storage": "Run",
+      "entries": 2507,
+      "bytes": 10028
+    },
+    {
+      "pose": "Reading",
+      "size": 80,
+      "storage": "Patch",
+      "entries": 72,
+      "bytes": 288
+    },
+    {
+      "pose": "Blink",
+      "size": 80,
+      "storage": "Patch",
+      "entries": 125,
+      "bytes": 500
+    },
+    {
+      "pose": "Original",
+      "size": 40,
+      "storage": "Run",
+      "entries": 776,
+      "bytes": 3104
+    },
+    {
+      "pose": "Reading",
+      "size": 40,
+      "storage": "Patch",
+      "entries": 47,
+      "bytes": 188
+    },
+    {
+      "pose": "Blink",
+      "size": 40,
+      "storage": "Patch",
+      "entries": 48,
+      "bytes": 192
     }
   ]
 }

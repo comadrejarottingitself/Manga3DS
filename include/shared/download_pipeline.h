@@ -43,6 +43,18 @@ inline void SleepMs(int ms) {
 #endif
 }
 
+// Same memory-pressure rule used at launch and before sleeping. Saturation
+// avoids size_t overflow if a malformed/oversize input ever reaches a limit.
+inline bool LaunchMemoryBlocked(size_t queued,size_t held,size_t cap,int ready) {
+  return ready>0 && (queued>=cap || held>=cap-queued);
+}
+// When no HTTP transfer is active, don't impose a 15 ms artificial gap
+// between pages that can be launched immediately. Backoff and writer
+// pressure keep their original delay (and input/cancellation polling).
+inline int IdleLaunchDelayMs(bool usableHandle,bool memoryBlocked,int eligiblePage) {
+  return usableHandle&&!memoryBlocked&&eligiblePage>=0?0:15;
+}
+
 struct PipelineConfig {
   int maxInFlight = 1;            // concurrent HTTP transfers (1=Old3DS, 2=New3DS)
   int maxReadyPages = 1;          // pages waiting for ordered CBZ write
@@ -206,6 +218,20 @@ class OrderedPageQueue {
     maxReadyPages_ = std::max<size_t>(1u, maxReadyPages);
     maxBufferedBytes_ = std::max<size_t>(64u * 1024u, maxBufferedBytes);
     Unlock();
+  }
+
+  // A retry of the missing ordered head must be allowed to reach the writer.
+  // Future pages cannot drain until this head arrives; otherwise memory
+  // pressure plus a transient head error can stall the entire chapter.
+  // Inspect bytes, queue position and head presence under one lock. The only
+  // exception is the same single head already guaranteed admission below.
+  bool CanLaunch(int pageIndex, size_t heldBytes) const {
+    LockConst();
+    const bool missingHead = pageIndex == nextIndex_ && pages_.find(nextIndex_) == pages_.end();
+    const bool allowed = pageIndex >= nextIndex_ && !cancelled_ && !closed_ &&
+      (missingHead || !LaunchMemoryBlocked(bufferedBytes_,heldBytes,maxBufferedBytes_,(int)pages_.size()));
+    UnlockConst();
+    return allowed;
   }
 
   // Expected total page count (0 = unknown, legacy behaviour). Used so Close()

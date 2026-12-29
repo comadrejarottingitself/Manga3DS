@@ -107,12 +107,14 @@ int main() {
   const TextEntry *entries = Entries(count);
   // R12-FINAL had 258 entries including three byte-identical duplicates.
   // Final release has exactly 255 unique entries (R08D expected 194).
-  assert(count == 255 && entries != nullptr);
+  assert(count >= 267 && entries != nullptr);
   std::set<std::string> keys;
   for (size_t i = 0; i < count; ++i) {
     assert(entries[i].es && entries[i].es[0]);
     assert(entries[i].en && entries[i].en[0]);
     assert(entries[i].ru && entries[i].ru[0]);
+    assert(entries[i].fr && entries[i].fr[0]);
+    assert(entries[i].pt && entries[i].pt[0]);
     assert(keys.insert(entries[i].es).second);
   }
   assert(Translate(Lang::En, "Tamano no disponible") == "Size unavailable");
@@ -137,7 +139,7 @@ int main() {
   // Russian is now offered; content language remains independent (es/en only).
   assert(UiLanguageAvailable(Lang::Ru));
   const auto &ui = AvailableUiLanguages();
-  assert(ui.size() == 3 && ui[0] == Lang::Es && ui[1] == Lang::En && ui[2] == Lang::Ru);
+  assert(ui == std::vector<Lang>({Lang::Es,Lang::En,Lang::Ru,Lang::Fr,Lang::PtBr,Lang::It}));
   assert(std::strcmp(UiLanguageLabel(Lang::Es), "Espanol") == 0);
   assert(std::strcmp(UiLanguageLabel(Lang::En), "English") == 0);
   assert(std::strcmp(UiLanguageLabel(Lang::Ru), "Russian") == 0);

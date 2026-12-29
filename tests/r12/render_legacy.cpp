@@ -2,6 +2,8 @@
 #include "shared/controls_menu_layout.h"
 #include "reader/reader_custom_bindings.h"
 #include "manga_translations.h"
+#include "reader/manga_reader_copy.h"
+#include "settings/prefs_button_context_utils.h"
 #include "visual/nocturne_legacy_ui.h"
 #include "visual/nocturne_controls_ui.h"
 #include "ui/screen_layout_constants.h"
@@ -24,7 +26,7 @@ struct Prefs {
   CustomBindings b=DefaultBindings();
   PhysKey CtrlBinding(CustomReaderAction a)const{return b.keys[(unsigned)a];}
 };
-struct Book { int page_count=127;int GetPageCount()const{return page_count;}
+struct Book { bool IsCbz()const{return true;} int page_count=127;int GetPageCount()const{return page_count;}
  bool IsBrowserFolder()const{return false;}const char*GetFileName()const{return "Example.cbz";}const char*GetTitle()const{return "Example manga";}const char*GetFolderName()const{return "fixture";}
  int GetPosition()const{return 63;}bool HasReadingPaceEstimate()const{return true;}int EstimateRemainingBookMinutes()const{return 42;}
 };
@@ -61,9 +63,45 @@ static void fixtureButtons(const std::string&out){
   button(t,screen_layout::kFooterRightX,screen_layout::kFooterY,screen_layout::kFooterNavW,screen_layout::kFooterButtonH,"next");
   save(t,out+"/legacy-buttons-fixture.ppm");
 }
+static void captureReaderPrefs(const std::string&out){
+ for(auto lang:m3::locale::AvailableUiLanguages()){
+  m3::fixture_lang=lang;
+  auto loc=[&](const char*key){return m3::readercopy::Text(lang,key);};
+  for(int page=0;page<=1;page++){
+   Text t;t.SetScreen(t.screenright);t.ClearScreen();nocturne_legacy::field(&t);
+   settings::PrefsPageContext c;c.from_book=true;c.page=page;c.fixed_layout=true;c.can_go_to_page=true;c.wide_top_capable=true;
+   auto count=settings::PrefsPageButtonCount(c);int pitch=settings::PrefsRowPitch(count);
+   for(int r=0;r<count;r++){
+    const char*label=nullptr,*value=nullptr;
+    switch(settings::PrefsPageButtonForSlot(c,r)){
+    case PREFS_BUTTON_STYLE_CUSTOMIZATION:label=loc("book style customization");value=loc("(PDF fixed)");break;
+    case PREFS_ACTION_GO_TO_PAGE:label=loc("go to page");value=loc("Pg %d / %d >");break;
+    case PREFS_BUTTON_TIME_REMAINING:label=loc("time remaining");value=loc("on");break;
+    case PREFS_BUTTON_BOOK_INFO:label=loc("book information");value=loc("open >");break;
+    case PREFS_BUTTON_INDEX:label=loc("index");value=loc("(not available)");break;
+    case PREFS_BUTTON_BOOKMARKS:label=loc("bookmarks");value=loc("(PDF disabled)");break;
+    case PREFS_BUTTON_ORIENTATION:label=loc("reading mode");value=m3::locale::TranslateCStr(lang,"Doble pantalla");break;
+    case PREFS_BUTTON_HANDEDNESS:label=loc("handedness");value=loc("Left-handed");break;
+    case PREFS_ACTION_READING_DIRECTION:label=loc("reading direction");value=loc("Right to left");break;
+    case PREFS_ACTION_WIDE_TOP_SCREEN:label=loc("wide top screen");value="800px";break;
+    default:assert(false);
+    }
+    char pg[64];if(settings::PrefsPageButtonForSlot(c,r)==PREFS_ACTION_GO_TO_PAGE){snprintf(pg,sizeof(pg),value,64,127);value=pg;}
+    button(t,5,r*pitch,230,pitch-2,label,r==0,value);
+   }
+   for(int n=0;n<3;n++){
+    Button b(&t);const char*key=n==0?"back":n==1?"library":page?"prev":"next";
+    b.Move(n==0?screen_layout::kFooterLeftX:n==1?screen_layout::kFooterMidX:screen_layout::kFooterRightX,screen_layout::kFooterY);
+    b.Resize(n==1?screen_layout::kFooterMidW:screen_layout::kFooterNavW,screen_layout::kFooterButtonH);
+    b.Label(loc(key));b.SetIcon(UiButtonSkin_IconFromLabel(key));b.DrawNocturne(t.screenright);
+   }
+   save(t,out+"/legacy-reader-prefs-"+m3::locale::Code(lang)+"-"+std::to_string(page)+".ppm");
+  }
+ }
+}
 #include "legacy-extra-fixture.inc"
 #include "legacy-bookinfo-stats-fixture.inc"
-int main(int argc,char**argv){const char* path=argc==2?argv[1]:std::getenv("LEGACY_OUT");assert(path);std::string out=path;fixtureButtons(out);renderExtra(out);captureBookInfoStats(out);
+int main(int argc,char**argv){const char* path=argc==2?argv[1]:std::getenv("LEGACY_OUT");assert(path);std::string out=path;fixtureButtons(out);captureReaderPrefs(out);renderExtra(out);captureBookInfoStats(out);
   const char* langs[]={"es","en","ru"};
   for(int l=0;l<3;l++){
     m3::fixture_lang=static_cast<m3::locale::Lang>(l);

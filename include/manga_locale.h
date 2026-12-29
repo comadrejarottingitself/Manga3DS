@@ -8,10 +8,10 @@
 namespace m3 {
 namespace locale {
 
-enum class Lang { Es, En, Ru };
+enum class Lang { Es, En, Ru, Fr, PtBr, It };
 
 inline const char *Code(Lang lang) {
-  return lang == Lang::En ? "en" : lang == Lang::Ru ? "ru" : "es";
+  return lang == Lang::En ? "en" : lang == Lang::Ru ? "ru" : lang == Lang::Fr ? "fr" : lang == Lang::PtBr ? "pt-br" : lang == Lang::It ? "it" : "es";
 }
 
 inline Lang FromCode(const string &code, Lang fallback) {

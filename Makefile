@@ -86,7 +86,7 @@ endif
 GFXBUILD	:=	$(BUILD)
 
 DEFAULT_APP_TITLE	:=	Manga3DS
-DEFAULT_APP_DESCRIPTION	:=	Manga3DS 0.2.0
+DEFAULT_APP_DESCRIPTION	:=	Manga3DS 0.2.5
 DEFAULT_APP_AUTHOR	:=	comadreja
 APP_TITLE_OVERRIDE	?=
 APP_DESCRIPTION_OVERRIDE ?=
@@ -159,6 +159,8 @@ VERSION_MINOR	:=	$(word 2,$(subst ., ,$(VERSION_STR)))
 VERSION_MICRO	:=	$(word 3,$(subst ., ,$(VERSION_STR)))
 # Distribution revision independent of the public app version. Force a new
 # TMD title revision so HOME can refresh cached metadata after upgrading.
+# TMD micro field is 4 bits; revision 56 uses minor 3, micro 8.
+CIA_VERSION_MINOR := 4
 CIA_VERSION_MICRO := 3
 CIA_MAKEROM_EXTRA	:=
 ifdef ROMFS
@@ -399,7 +401,7 @@ mupdf-minimal: $(MUPDF_STAMP)
 .NOTPARALLEL: mupdf-minimal
 
 # Locally modified vendored sources (see third_party/mupdf/VENDORED.txt).
-$(MUPDF_STAMP): $(CURDIR)/scripts/build_mupdf_minimal.sh $(MUPDF_ROOT)/source/fitz/stream-open.c
+$(MUPDF_STAMP): $(CURDIR)/scripts/build_mupdf_minimal.sh $(MUPDF_ROOT)/source/fitz/stream-open.c $(MUPDF_ROOT)/source/fitz/load-png.c
 	@echo building mupdf minimal ...
 	+@sh "$(CURDIR)/scripts/build_mupdf_minimal.sh"
 	@touch "$@"
@@ -594,7 +596,7 @@ $(OUTPUT).cia	:	$(OUTPUT).elf $(OUTPUT).smdh $(TOPDIR)/$(CIA_RSF) $(TOPDIR)/$(CI
 	@$(MAKEROM) -f cia -target t -exefslogo -o "$(OUTPUT).cia" -elf "$(OUTPUT).elf" \
 		-rsf "$(TOPDIR)/$(CIA_RSF)" -banner "$(TOPDIR)/$(CIA_BANNER_BIN)" \
 		-icon "$(TOPDIR)/$(CIA_ICON_BIN)" -logo "$(TOPDIR)/$(CIA_LOGO)" \
-		$(CIA_MAKEROM_EXTRA) -major $(VERSION_MAJOR) -minor $(VERSION_MINOR) \
+		$(CIA_MAKEROM_EXTRA) -major $(VERSION_MAJOR) -minor $(CIA_VERSION_MINOR) \
 		-micro $(CIA_VERSION_MICRO) -DAPP_VERSION_MAJOR="$(VERSION_MAJOR)"
 	@echo built ... $(OUTPUT).cia
 
@@ -611,7 +613,7 @@ $(OUTPUT)-safe.cia	:	$(OUTPUT).elf $(TOPDIR)/$(CIA_RSF) $(TOPDIR)/$(ICON) $(TOPD
 	@python3 "$(TOPDIR)/tools/patch_smdh_small_icon.py" "$(TOPDIR)/$(CIA_ICON_BIN)" "$(TOPDIR)/$(ICON)" "$(TOPDIR)/$(SMALL_ICON)"
 	@$(MAKEROM) -f cia -target t -o "$(OUTPUT)-safe.cia" -elf "$(OUTPUT).elf" \
 		-rsf "$(TOPDIR)/$(CIA_RSF)" -icon "$(TOPDIR)/$(CIA_ICON_BIN)" \
-		$(CIA_MAKEROM_EXTRA) -major $(VERSION_MAJOR) -minor $(VERSION_MINOR) \
+		$(CIA_MAKEROM_EXTRA) -major $(VERSION_MAJOR) -minor $(CIA_VERSION_MINOR) \
 		-micro $(CIA_VERSION_MICRO) -DAPP_VERSION_MAJOR="$(VERSION_MAJOR)"
 	@echo built ... $(OUTPUT)-safe.cia
 

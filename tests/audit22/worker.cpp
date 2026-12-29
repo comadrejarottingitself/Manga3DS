@@ -26,6 +26,16 @@ bool ReadCbzArchiveEntryBytes(const std::string &, const CbzPageEntry &,
 }
 bool DecodeCbzPageImage(const std::vector<unsigned char> &, int, int, int,
                         CbzDecodedPage *, bool) { return false; }
+bool DecodeCbzPageImageWithContext(const std::vector<unsigned char> &bytes, int z, int w, int h,
+                                   CbzDecodedPage *out, fz_context **,
+                                   const raster_image::Rgb8Sink *, bool online) {
+  return DecodeCbzPageImage(bytes,z,w,h,out,online);
+}
+void ResetCbzDecodeContext(fz_context **context) { *context=nullptr; }
+bool CbzArchiveReader::Read(const std::string &path, const CbzPageEntry &entry,
+                            std::vector<unsigned char> *out, size_t max_bytes) {
+  return ReadCbzArchiveEntryBytes(path,entry,out,max_bytes);
+}
 bool ScaleCbzBitmap(const CbzBitmap &, int, int, bool, CbzBitmap *) {
   return false;
 }

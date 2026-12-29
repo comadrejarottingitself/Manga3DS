@@ -3,6 +3,8 @@
 
 #include "book/book.h"
 #include "formats/cbz/cbz_state.h"
+#include "formats/cbz/cbz_legacy_progress.h"
+#include "manga_online.h"
 #include "book/cover_layout_constants.h"
 #include "formats/cbz/cbz_archive.h"
 #include "formats/cbz/cbz_decode.h"
@@ -117,12 +119,30 @@ void LoadCbzChaptersFromComicInfo(Book *book,
 
 } // namespace
 
+bool Book::HasLocalWebpIndex() const {
+#if defined(M3_COVER_CODECS)
+  // Online and DjVu indexing did not omit WebP entries. Only a complete
+  // current local CBZ index can infer a prior shortened ordinal.
+  if(!IsCbz()||!cbz_state||cbz_state->djvu||manga_online::IsVirtual(cbz_state->archive_path)||
+     cbz_state->entries.size()!=cbz_state->page_count)return false;
+  for(const auto &entry:cbz_state->entries)
+    if(HasExtCI(entry.normalized_path.c_str(),".webp"))return true;
+#endif
+  return false;
+}
+int Book::MapLegacyWebpPage(int savedPage,int savedCount) const {
+  if(!HasLocalWebpIndex())return -1;
+  return cbz_legacy_progress::MapWebpPage(cbz_state->entries,savedPage,savedCount);
+}
+
 void Book::ResetCbzState() {
   if (!cbz_state)
     return;
 
   ShutdownCbzWorker(cbz_state);
   ResetCbzDecodeContext(&cbz_state->decode_context);
+  delete cbz_state->sync_online_connection;
+  cbz_state->sync_online_connection = nullptr;
   delete cbz_state->djvu;
   delete cbz_state;
   cbz_state = NULL;

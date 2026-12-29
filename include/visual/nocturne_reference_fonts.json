@@ -8,7 +8,7 @@
     "stride": 46,
     "left_pad": 5,
     "baseline": 30,
-    "bytes": 301431,
+    "bytes": 367848,
     "source_sha256": "4b2635d2ec4d992373dcae577c742a98ecfd841ffc1b8a103b5f10db163dbc7a"
   },
   {
@@ -20,7 +20,7 @@
     "stride": 29,
     "left_pad": 3,
     "baseline": 19,
-    "bytes": 123369,
+    "bytes": 150552,
     "source_sha256": "4b2635d2ec4d992373dcae577c742a98ecfd841ffc1b8a103b5f10db163dbc7a"
   },
   {
@@ -32,7 +32,7 @@
     "stride": 30,
     "left_pad": 3,
     "baseline": 24,
-    "bytes": 159477,
+    "bytes": 194616,
     "source_sha256": "352e9dc2be89f210dbd3c0fd5dfaf97135de70e0beb5f22378601861462493a7"
   },
   {
@@ -44,7 +44,7 @@
     "stride": 14,
     "left_pad": 2,
     "baseline": 11,
-    "bytes": 32391,
+    "bytes": 39528,
     "source_sha256": "de18fe26337e03241952dca46398d5b66f3c5738d080bfd284f66e67b926f597"
   },
   {
@@ -56,7 +56,7 @@
     "stride": 12,
     "left_pad": 1,
     "baseline": 10,
-    "bytes": 25665,
+    "bytes": 31320,
     "source_sha256": "1b5f2da6f4cadce4c05b9ecebe3a6fcd374eb95ae443605e799f4c3287978939"
   },
   {
@@ -68,7 +68,7 @@
     "stride": 11,
     "left_pad": 1,
     "baseline": 10,
-    "bytes": 23541,
+    "bytes": 28728,
     "source_sha256": "1b5f2da6f4cadce4c05b9ecebe3a6fcd374eb95ae443605e799f4c3287978939"
   },
   {
@@ -80,7 +80,7 @@
     "stride": 12,
     "left_pad": 1,
     "baseline": 11,
-    "bytes": 27789,
+    "bytes": 33912,
     "source_sha256": "bade59d822652f76e6941aa87b40a87c13d1cc70db98ededb5011127efafd1d3"
   },
   {
@@ -92,7 +92,7 @@
     "stride": 10,
     "left_pad": 1,
     "baseline": 10,
-    "bytes": 21417,
+    "bytes": 26136,
     "source_sha256": "bade59d822652f76e6941aa87b40a87c13d1cc70db98ededb5011127efafd1d3"
   },
   {
@@ -104,7 +104,7 @@
     "stride": 7,
     "left_pad": 0,
     "baseline": 10,
-    "bytes": 15045,
+    "bytes": 18360,
     "source_sha256": "54bf827eb99404e8f430c330ad30f063334f637eba0109b6a18d4f566a8e9dd8"
   },
   {
@@ -116,7 +116,7 @@
     "stride": 5,
     "left_pad": 0,
     "baseline": 7,
-    "bytes": 8142,
+    "bytes": 9936,
     "source_sha256": "54bf827eb99404e8f430c330ad30f063334f637eba0109b6a18d4f566a8e9dd8"
   },
   {
@@ -128,7 +128,7 @@
     "stride": 16,
     "left_pad": 2,
     "baseline": 13,
-    "bytes": 45489,
+    "bytes": 55512,
     "source_sha256": "352e9dc2be89f210dbd3c0fd5dfaf97135de70e0beb5f22378601861462493a7"
   }
 ]

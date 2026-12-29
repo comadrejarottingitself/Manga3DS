@@ -291,6 +291,10 @@ void App::ShowBookInfoView()
   buttonnext.SetIcon(UI_BUTTON_ICON_NEXT);
 
   nav_.book_info_page = 0;
+  // The current main-loop iteration can present/clear the old settings
+  // framebuffer before RunBookInfoFrame executes. Keep content invalidation
+  // until that view actually draws.
+  nav_.book_info_dirty = true;
   nav_.mode = AppMode::BookInfo;
   ts->SetScreen(ts->screenright);
   ts->MarkScreenDirty(ts->screenright);

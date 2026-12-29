@@ -98,13 +98,18 @@ namespace screen_idle {
 struct Controller { void Restore() {} };
 Controller *Instance() { return nullptr; }
 }
+static int drain_calls=0;
+extern "C" void MangaDrainPersist15(int waitIndex) __attribute__((weak));
+extern "C" void MangaDrainPersist15(int waitIndex){assert(waitIndex==0);++drain_calls;}
 #include "shutdown_owner.inc"
 
 int main() {
   for (bool with_book : {true, false}) {
     App app; ReaderController reader(app); Book book;
     if (with_book) app.current = &book;
+    const int drains=drain_calls;
     app.PrepareForShutdown();
+    assert(drain_calls==drains+1);
     assert(app.storage.attempts == 1);
     assert(app.storage.saved_positions == std::vector<int>{with_book ? 38 : -1});
     assert(book.close_calls == (with_book ? 1 : 0));

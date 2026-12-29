@@ -64,7 +64,13 @@ static string owner(string s){auto i=testOwners.find(s);return i==testOwners.end
 static void cacheRead(string){}
 static const Pixels& artFor(const string&u){static const Pixels empty;auto i=thumb.find(u);return i==thumb.end()?empty:i->second;}
 static string titleOf(string s){return s;}
+#ifdef TEST_PAINT_ALTERNATE
+static string fixtureAlternate;
+static unsigned fixtureAlternateCalls=0;
+static string reliableAlternateFor(string){++fixtureAlternateCalls;return fixtureAlternate;}
+#else
 static string reliableAlternateFor(string){return "";}
+#endif
 static bool startsWith(const string&s,const string&p){return s.rfind(p,0)==0;}
 static string idof(string s){uint32_t h=2166136261u;for(unsigned char c:s)h=(h^c)*16777619u;return to_string(h);}
 static pair<string,Progress12> progress={"CAP. 24 / 68%",{"fixture",67,100}};
@@ -87,7 +93,8 @@ static void capture(const std::string&out,const std::string&name){
  guards();save(out+"/"+name+"_top.ppm",GFX_TOP);save(out+"/"+name+"_bottom.ppm",GFX_BOTTOM);
 }
 int main(int argc,char**argv){
- assert(argc==3);using namespace m3;
+ assert(argc==3||argc==4);using namespace m3;nvMotionMode=1;
+ if(argc==4)assert(nocturne_theme::Set(atoi(argv[3])));
  const string out=argv[1];
  top.fill(0xa5);bottom.fill(0xa5);
  nvBootFrame(0);guards();save(out+"/00_boot_0_top.ppm",GFX_TOP);
@@ -109,7 +116,7 @@ int main(int argc,char**argv){
  };
  mainFrame(0,urls,0,heads,0,"Seguir leyendo","A Continuar","A Abrir   X Guardar   L/R Pestanas");
  auto rgbat=[](const u8*base,int x,int y){const u8*d=base+3*(x*240+239-y);return (d[2]<<16)|(d[1]<<8)|d[0];};
- assert(rgbat(bottom.data()+16,200,4)==nvCar);
+ assert(rgbat(bottom.data()+16,200,4)==nvCar());
  assert(rgbat(bottom.data()+16,52,226)==nvIvory || rgbat(bottom.data()+16,9,230)==nvIvory);
  capture(out,"01_home");
  // Native card pixels must stay in the exact matching touch region, for
@@ -278,5 +285,40 @@ int main(int argc,char**argv){
  }
  printf("Full native cold focus/animated pair mean %.3f ms/frame; max pair mean %.3f ms/frame (64 frames)\n",sum/32,worst);
  printf("Native added caches %zu bytes (tiles + hero + shared bg + base + two exact thumb snapshots; pre-existing backdrop LUT/gray not included)\n",sizeof(nvTileCache)+sizeof(nvHeroCache)+288000+230400+71760);
+ // New picker and settings row, all three current UI locales.
+ for(Lang lang:{Lang::Es,Lang::En,Lang::Ru,Lang::Fr,Lang::PtBr,Lang::It}){
+  uiLang=lang;const string tag=locale::Code(lang);
+  List themes;for(int i=0;i<nocturne_theme::Count;++i)themes.push_back(tr(nocturne_theme::Label(i)));
+  List themeCfg={tr("Animaciones"),tr("Tema")+" / "+themes[nocturne_theme::Current()],tr("Controles personalizados")};
+  mainFrame(4,themeCfg,1,heads,0,themeCfg[1],"A Cambiar","A Cambiar   B Inicio   START Salir");capture(out,"theme_settings_"+tag);
+  {Canvas t(GFX_TOP),b(GFX_BOTTOM);nvDialogTop(t,tr("Tema"),"",tr("A  Elegir    B  Atras"),-1);nvDialogBottom(b,tr("Tema"),themes,nocturne_theme::Current(),"",true);}
+  capture(out,"theme_picker_"+tag);
+ }
+ // Native Italian main navigation using the same actual source-label,
+ // metadata and row functions; all covers remain the synthetic fixture.
+ uiLang=Lang::It;tab=0;fakeNow+=1000;
+ mainFrame(0,urls,0,heads,0,"Seguir leyendo",tr("A Continuar"),"A Continuar   Y Capitulos   B Atras");capture(out,"it_home");
+ mainFrame(4,{tr("Controles personalizados"),tr("Modo de lectura"),tr("Tema")+" / "+tr("Azul")},0,heads,0,tr("Controles personalizados"),"A Cambiar","A Cambiar   B Inicio   START Salir");capture(out,"it_settings");
+#ifdef TEST_PAINT_ALTERNATE
+ // Native framebuffer equality with an actual positive source label and
+ // empty result. The synthetic fixture uses identical clock/animation state.
+ uiLang=Lang::Es;tab=0;v4anim.fx=V4Fx::None;fakeNow+=1000;
+ fixtureAlternate="https://inmanga.com/ver/manga/fixture/title";
+ info(urls[0],"Seguir leyendo","A Continuar","A Abrir");fakeNow+=1000;
+ info(urls[0],"Seguir leyendo","A Continuar","A Abrir");
+ auto liveTop=top;
+ PaintAlternateMemo paintMemo;fixtureAlternateCalls=0;
+ info(urls[0],"Seguir leyendo","A Continuar","A Abrir","",-1,&paintMemo);
+ assert(top==liveTop&&fixtureAlternateCalls==1);
+ info(urls[0],"Seguir leyendo","A Continuar","A Abrir","",-1,&paintMemo);
+ assert(top==liveTop&&fixtureAlternateCalls==1);
+ fixtureAlternate="";paintMemo.Clear();
+ info(urls[0],"Seguir leyendo","A Continuar","A Abrir");
+ auto liveNegative=top;
+ assert(liveNegative!=liveTop);
+ info(urls[0],"Seguir leyendo","A Continuar","A Abrir","",-1,&paintMemo);
+ assert(top==liveNegative);
+ puts("PASS paint alternate source-label native framebuffer equality");
+#endif
  guards();printf("PASS: native screens/render guards, wrong-format boot, wide notice, touch geometry, 12 event sequences, localized fixtures\n");
 }

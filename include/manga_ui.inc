@@ -7,13 +7,23 @@ map<string,string> images,coverFallback,synopsis,owners;
 List visible,feed,feedK,feedR,feedM;
 string query;
 int tab=0;
-string idof(string u){
+string idof(const string&u){
  unsigned h=2166136261u;for(unsigned char c:u)h=(h^c)*16777619u;
  return to_string(h);
 }
-string thumb(string u){return paths::GetCacheBaseDir()+"/m"+idof(u)+".rgb";}
+string thumb(const string&u){return paths::GetCacheBaseDir()+"/m"+idof(u)+".rgb";}
 string reliableAlternateFor(const string&u);
-void remember(string file,string u,string chapter="",bool deferLibrarySave=false){owners[file]=u;save("ref"+idof(file),chapter.empty()?List{u}:List{u,chapter});libraryDownload(file,u,chapter,deferLibrarySave);}
+void remember(string file,string u,string chapter="",bool deferLibrarySave=false){
+ owners[file]=u;
+ const string key="ref"+idof(file);
+ const List record=chapter.empty()?List{u}:List{u,chapter};
+ // Existing downloaded chapters already have this ref; skip sync/backup/
+ // rename only for a complete and byte-identical primary, never a fallback.
+ // Keep the existing Return-job ordering even if there is no ref write.
+ persistDrainReturnMain();
+ if(!fileMatchesText(path(key),serializeList15(record)))save(key,record);
+ libraryDownload(file,u,chapter,deferLibrarySave);
+}
 string owner(string s){
  if(starts(s,"https://"))return s;
  if(!owners.count(s)){auto v=load("ref"+idof(s));owners[s]=v.empty()?s:v.front();}
@@ -238,7 +248,7 @@ bool decodeCover(string u,const string&bytes,bool existingLocal=false){
  if(enhance)heroCover.publish(u,high);
  return true;
 }
-void cacheRead(string u){
+void cacheRead(const string&u){
  if(art.count(u)){ages[u]=++sequence;return;}
  u64 t=osGetTime();
  if(missing.count(u)&&missing[u]>t)return;
@@ -683,11 +693,11 @@ const pair<string,Progress12>& label12(const string &u){
 }
 void cover(Canvas&c,string s,int x,int y,int w,int h,bool focus=false){
  string u=owner(s);visible.push_back(u);cacheRead(u);const auto&p=artFor(u);
- if(focus)box(c,x-3,y-3,w+6,h+6,red);
+ if(focus)box(c,x-3,y-3,w+6,h+6,nocturne_theme::Tone(red));
  box(c,x,y,w,h,0x202020);
  if(p.size()<92u*130u*3u){
   c.rect(x,y,w,h,0x191920);
-  for(int j=0;j<h;++j)c.rect(x+w-1-j*w/(h*2),y+j,1+j*w/(h*2),1,0x2a1420);
+  for(int j=0;j<h;++j)c.rect(x+w-1-j*w/(h*2),y+j,1+j*w/(h*2),1,nocturne_theme::Tone(0x2a1420));
   c.mark(x+6,y+8,min(w/3,20));
   string title=titleOf(u);
   if(w>44)for(int i=0;i<3&&i*7<(int)title.size();i++)
@@ -711,7 +721,7 @@ void cover(Canvas&c,string s,int x,int y,int w,int h,bool focus=false){
   }
  }
  const auto &progress=label12(s).second;
- if(progress.count>0){c.rect(x,y+h-3,w,3,0x151515);c.rect(x,y+h-3,max(1,w*(progress.page+1)/progress.count),3,red);}
+ if(progress.count>0){c.rect(x,y+h-3,w,3,0x151515);c.rect(x,y+h-3,max(1,w*(progress.page+1)/progress.count),3,nocturne_theme::Tone(red));}
 }
 List tabs={"Inicio","Buscar","Historial","SD","Ajustes"};
 void lines(Canvas&c,int x,int y,string text,const ink::Font &font,int width,int count,int step,int color){
@@ -735,15 +745,16 @@ void lines(Canvas&c,int x,int y,string text,const ink::Font &font,int width,int 
 // Host timings cannot prove real Old/New 3DS performance. Record only
 // the menu's native paint interval when debug logs are explicitly enabled;
 // no reader path changes, no per-frame SD flush, no mallinfo except summaries.
-struct NVUiMetrics {unsigned n=0,maxMs=0;uint64_t total=0;};
+struct NVUiMetrics {unsigned n=0,maxMs=0,samples[32]={};uint64_t total=0;};
 static NVUiMetrics nvUiMetrics[6];
 static void nvRecordUiPaint(int context,uint32_t start){
  if(!audit19::logging23()||context<0||context>=6)return;
  auto &m=nvUiMetrics[context];unsigned ms=nvNow()-start;
- m.n++;m.maxMs=max(m.maxMs,ms);m.total+=ms;
- if(m.n>=16){
-  audit19::httpf("nocturne_ui context=%d frames=%u paint_total_ms=%llu paint_max_ms=%u heap_kib=%llu\n",
-   context,m.n,(unsigned long long)m.total,m.maxMs,(unsigned long long)dlHeapUsedKiB());
+ m.samples[m.n++]=ms;m.maxMs=max(m.maxMs,ms);m.total+=ms;
+ if(m.n>=32){
+  std::sort(m.samples,m.samples+m.n);
+  audit19::httpf("nocturne_ui context=%d frames=%u paint_total_ms=%llu paint_max_ms=%u heap_kib=%llu median_ms=%u p95_ms=%u motion=%d\n",
+   context,m.n,(unsigned long long)m.total,m.maxMs,(unsigned long long)dlHeapUsedKiB(),m.samples[m.n/2],m.samples[(m.n*95+99)/100-1],nvMotion());
   m=NVUiMetrics();
  }
 }
@@ -828,6 +839,7 @@ static void runMultiDownload(Network &net,const string &parent,vector<multidownl
  uint64_t downloadedBytesTotal=0;
  uint64_t downloadedChapterCount=0;
  uint64_t totalLibMs=0,totalCoverMs=0;
+ download_pipeline::QueueMultiPool queuePool;
  size_t i=0;
  while(i<remaining.size()&&aptMainLoop()&&!stop){
   cancel=false;
@@ -881,7 +893,7 @@ static void runMultiDownload(Network &net,const string &parent,vector<multidownl
    }
    cancel=false;
    info.status.clear();
-   DownloadResult res=downloadImpl(net,item.chapter,file,&info,item.parent);
+   DownloadResult res=downloadImpl(net,item.chapter,file,&info,item.parent,&queuePool);
    ++attempts;++attemptsTotal;
    if(res.ok){
     done=true;++completed;
@@ -932,6 +944,7 @@ static void runMultiDownload(Network &net,const string &parent,vector<multidownl
    replaceQueueForParent(parent,remaining);
   }
  }
+ queuePool.Reset(); // no cached page sockets while saving/showing the queue result
  // Flush batched unified library update ONCE at queue end and release writer buffer.
  const uint64_t lf0=dlNowMs();
  flushLibraryDownloads11();
@@ -962,14 +975,31 @@ int chapterView(string parent,const List&chapters,int&pos,Network &net){
  List downloaded=local();
  int count=chapters.size(),lastPos=-1;List saved=load("saved");
  if(count<=0)return -1;
+ pos=max(0,min(count-1,pos));
  bool fav=find(saved.begin(),saved.end(),parent)!=saved.end();
- const string altSource=reliableAlternateFor(parent);
- const string sourceLine=altSource.empty()?"["+providerLang(parent)+"] "+providerLabel(parent)
+ PaintAlternateMemo paintAlt;
+ string altSource,sourceLine;
+ auto refreshAlternate=[&](){
+  altSource=reliableAlternateFor(parent);
+  sourceLine=altSource.empty()?"["+providerLang(parent)+"] "+providerLabel(parent)
    :tr("Disponible en ")+providerLabel(parent)+tr(" y ")+providerLabel(altSource);
+  paintAlt.Remember(parent,altSource);
+ };
+ refreshAlternate();
  multidownload::Selection sel;
  bool selecting=false,redraw=true;nvStart(V4Fx::Detail);
  int motionPos=pos;bool motionSelect=false;
- auto isDownloaded=[&](int index){return binary_search(downloaded.begin(),downloaded.end(),filename(parent,chapters[index]));};
+ // The list changes only when this controller completes a download.
+ // Avoid reconstructing filename/hash and crossing the SD index repeatedly
+ // for the same 30 tiles during each visual transition.
+ vector<int8_t> downloadedMemo((size_t)count,-1);
+ uint64_t pendingRevision=0;
+ int pendingCount=-1;
+ auto isDownloaded=[&](int index){
+   auto& value=downloadedMemo[(size_t)index];
+   if(value<0)value=binary_search(downloaded.begin(),downloaded.end(),filename(parent,chapters[index]))?1:0;
+   return value==1;
+ };
  auto selectAllPending=[&](){
   vector<uint8_t> done((size_t)count,0);
   for(int i=0;i<count;i++)done[(size_t)i]=isDownloaded(i)?1:0;
@@ -983,7 +1013,8 @@ int chapterView(string parent,const List&chapters,int&pos,Network &net){
   }
   selecting=false;sel.Clear();
   if(!queue.empty())runMultiDownload(net,parent,queue);
-  downloaded=local();lastPos=-1;redraw=true;
+  refreshAlternate();
+  downloaded=local();std::fill(downloadedMemo.begin(),downloadedMemo.end(),int8_t(-1));pendingCount=-1;lastPos=-1;redraw=true;
  };
  // Offer to continue an interrupted queue for this series (no auto-start).
  {
@@ -993,7 +1024,8 @@ int chapterView(string parent,const List&chapters,int&pos,Network &net){
    const int c=pick(tr("Continuar descarga interrumpida"),{tr("Reanudar"),tr("Descartar"),tr("Cancelar")},choice,"A Seleccionar / B Volver",titleOf(parent));
    if(c==0)runMultiDownload(net,parent,pendingQueued);
    else if(c==1){vector<multidownload::QueueItem> none;replaceQueueForParent(parent,none);}
-   downloaded=local();lastPos=-1;redraw=true;
+   refreshAlternate();
+   downloaded=local();std::fill(downloadedMemo.begin(),downloadedMemo.end(),int8_t(-1));pendingCount=-1;lastPos=-1;redraw=true;
   }
  }
  while(aptMainLoop()){
@@ -1005,12 +1037,16 @@ int chapterView(string parent,const List&chapters,int&pos,Network &net){
    const uint32_t nvPaintStart=nvNow();nvBeginVisible();
    if(selecting){
     info(parent,tr("Marcados: ")+to_string(sel.Count())+" / "+to_string(count),
-      tr("A:Marcar X:Rango SELECT:Todo START:Nada Y:Iniciar B:Cancelar"));
+      tr("A:Marcar X:Rango SELECT:Todo START:Nada Y:Iniciar B:Cancelar"),"","",-1,&paintAlt);
    }else{
-    info(parent,"Cap. "+num(chapters[pos]),sourceLine+(altSource.empty()?"   X Guardar":"   SELECT Cambiar fuente"),"A Leer");
+    info(parent,"Cap. "+num(chapters[pos]),sourceLine+(altSource.empty()?"   X Guardar":"   SELECT Cambiar fuente"),"A Leer","",-1,&paintAlt);
+   }
+   if(selecting&&(pendingCount<0||pendingRevision!=sel.Revision())){
+    pendingCount=0;pendingRevision=sel.Revision();
+    for(int i=0;i<count;++i)if(sel.Selected(i)&&!isDownloaded(i))++pendingCount;
    }
    Canvas b(GFX_BOTTOM);
-   nvChapterPanel(b,nvTitle(parent),providerLabel(parent),altSource.empty()?"":providerLabel(altSource),chapters,pos,selecting,fav,sel,isDownloaded);
+   nvChapterPanel(b,nvTitle(parent),providerLabel(parent),altSource.empty()?"":providerLabel(altSource),chapters,pos,selecting,fav,sel,isDownloaded,selecting?pendingCount:-1);
    nvFinishVisible();nvRecordUiPaint(5,nvPaintStart);present();lastPos=pos;redraw=false;
   }
   gspWaitForVBlank();hidScanInput();u32 k=hidKeysDown(),r=k|hidKeysDownRepeat();
@@ -1055,8 +1091,8 @@ int chapterView(string parent,const List&chapters,int&pos,Network &net){
    if(pos!=oldPos)redraw=true;
    continue;
   }
-  if(k&KEY_START){gridCancel18();stop=true;return -1;}if(k&KEY_B){gridCancel18();return -1;}
-  if((k&KEY_SELECT)&&!altSource.empty()){gridCancel18();return -5;}
+  if(nvExitPressed(k)){if(nvConfirmExit()){gridCancel18();stop=true;return -1;}redraw=true;continue;}if(k&KEY_B){gridCancel18();return -1;}
+  if((k&KEY_SELECT)&&!reliableAlternateFor(parent).empty()){gridCancel18();return -5;}
   if(k&KEY_X){gridCancel18();return -2;}
   if(k&KEY_Y){
    gridCancel18();const u32 holdStart=osGetTime();bool longPress=false;
@@ -1073,7 +1109,7 @@ int chapterView(string parent,const List&chapters,int&pos,Network &net){
   if(k&KEY_TOUCH){touchPosition t;hidTouchRead(&t);int x=t.px,y=t.py;
    if(y<30&&x<40){gridCancel18();return -1;}
    if(y<30&&x>=230){gridCancel18();return -2;}
-   if(y>=33&&y<64&&!altSource.empty()){gridCancel18();return -5;}
+   if(y>=33&&y<64&&!reliableAlternateFor(parent).empty()){gridCancel18();return -5;}
    if(y>=212){
     if(x>=218){gridCancel18();selecting=true;sel.Reset(count);sel.Toggle(pos);redraw=true;continue;}
     if(x>=116&&x<216){gridCancel18();return -3;}
@@ -1083,7 +1119,7 @@ int chapterView(string parent,const List&chapters,int&pos,Network &net){
    if(y>=78&&y<208&&x>=9&&x<315){int n=start+(y-78)/26*6+(x-9)/51;if(n==pos){audit19::begin("grid");return pos;}if(n<count)pos=n;redraw=true;}
   }
   pos=max(0,min(count-1,pos+!!(r&KEY_RIGHT)-!!(r&KEY_LEFT)+6*(!!(r&KEY_DOWN)-!!(r&KEY_UP))+30*(!!(r&KEY_R)-!!(r&KEY_L))));
-  gridPredict18(parent,chapters[pos],binary_search(downloaded.begin(),downloaded.end(),filename(parent,chapters[pos])));
+  gridPredict18(parent,chapters[pos],isDownloaded(pos));
   if(!gridBusy19()&&covers.tick(net,false,false)){redraw=true;}
  }
  stop=true;return -1;

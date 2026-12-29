@@ -9,3 +9,10 @@ Local changes
                              hundred bytes at a time, and each one re-read 4 KB
                              from the SD card before. Host: PDF page loads issue
                              ~50% fewer freads, rendered pixels unchanged.
+  source/fitz/load-png.c     fz_load_png(): on 3DS, transfer the already-packed
+                             decoder-owned 8-bit non-indexed, no-colour-key
+                             sample buffer into an owned pixmap instead of
+                             copying it. Component count and stride must match;
+                             alpha premultiplication and all fallback formats
+                             keep the upstream path. Native ARM synthetic tests
+                             proved exact output and lower peak allocation.
