@@ -13,12 +13,12 @@ import tempfile
 
 source = Path(sys.argv[1]) / 'scripts/build_docker_release.sh'
 # These files are the local CLI's release contract, independently of its help text.
-artifacts = ['3dslibris.cia', '3dslibris-debug.cia', '3dslibris.3dsx',
-             '3dslibris-debug.3dsx', '3dslibris.smdh', '3dslibris.elf',
-             'dist/3dslibris-sdmc.zip', 'dist/3dslibris-source.tar.gz',
+artifacts = ['Manga3DS.cia', '3dslibris-debug.cia', 'Manga3DS.3dsx',
+             '3dslibris-debug.3dsx', 'Manga3DS.smdh', 'Manga3DS.elf',
+             'dist/Manga3DS-sdmc.zip', 'dist/Manga3DS-source.tar.gz',
              'dist/romfs/3ds/3dslibris/font/LiberationSerif-Regular.ttf',
-             'dist/romfs/3ds/3dslibris/resources/3DSLibris_dark_small.jpg',
-             'dist/romfs/3ds/3dslibris/resources/3DSLibris_light_small.jpg']
+             'dist/romfs/3ds/3dslibris/resources/Manga3DS_dark_small.jpg',
+             'dist/romfs/3ds/3dslibris/resources/Manga3DS_light_small.jpg']
 
 
 def run(args=(), fail='', missing='', overrides=None):
@@ -94,7 +94,7 @@ result, calls, _ = run(fail='build')
 assert result.returncode == 19 and len(calls) == 1
 result, calls, _ = run(fail='run')
 assert result.returncode == 19 and len(calls) == 2
-for missing in ('3dslibris-debug.cia', 'dist/3dslibris-source.tar.gz'):
+for missing in ('3dslibris-debug.cia', 'dist/Manga3DS-source.tar.gz'):
     result, calls, _ = run(missing=missing)
     assert result.returncode != 0 and len(calls) == 2
 print('PASS: Docker CLI arguments, failures and release output verification')

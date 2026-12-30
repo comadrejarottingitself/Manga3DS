@@ -5,7 +5,7 @@ from pathlib import Path
 import sys,os,subprocess,tempfile
 from PIL import Image,ImageFont,ImageDraw
 root=Path(__file__).resolve().parents[2];out=Path(sys.argv[1]).resolve();out.mkdir(parents=True,exist_ok=True)
-font=ImageFont.truetype(str(root/'sdmc/3ds/3dslibris/font/LiberationSans-Regular.ttf'),12)
+font=ImageFont.truetype(str(root/'sdmc/3ds/manga3ds/font/LiberationSans-Regular.ttf'),12)
 asc,desc=font.getmetrics()
 with tempfile.TemporaryDirectory() as t:
  t=Path(t);alpha=[];glyphs=[]

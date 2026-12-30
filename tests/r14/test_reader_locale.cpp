@@ -22,7 +22,7 @@ static int width(FT_Face face,const char *s){
 }
 int main(){
  FT_Library ft;FT_Face font;assert(FT_Init_FreeType(&ft)==0);
- assert(FT_New_Face(ft,"sdmc/3ds/3dslibris/font/LiberationSans-Regular.ttf",0,&font)==0);
+ assert(FT_New_Face(ft,"sdmc/3ds/manga3ds/font/LiberationSans-Regular.ttf",0,&font)==0);
  assert(FT_Set_Pixel_Sizes(font,0,12)==0);
  std::set<std::string> keys;
  for(const auto&e:kEntries){

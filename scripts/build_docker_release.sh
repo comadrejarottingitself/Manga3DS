@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT="$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)"
-IMAGE_TAG="${IMAGE_TAG:-3dslibris-cia}"
+IMAGE_TAG="${IMAGE_TAG:-manga3ds-cia}"
 PLATFORM="${PLATFORM:-linux/amd64}"
 JOBS="${JOBS:-2}"
 DEVKITPRO_PATH="${DEVKITPRO:-/opt/devkitpro}"
@@ -12,7 +12,7 @@ usage() {
   cat <<'EOF'
 Usage: scripts/build_docker_release.sh [--skip-image-build] [--jobs N] [--platform PLATFORM]
 
-Builds the local Docker image used for 3dslibris and runs:
+Builds the local Docker image used for Manga3DS and runs:
   make clean
   make -jN
   make zip-sdmc
@@ -95,28 +95,28 @@ docker run --rm \
   sh -lc "make clean && make -j${JOBS} && make zip-sdmc && make debug-3dsx && make cia && make debug-cia && make source-release"
 
 echo "[3/3] Verifying expected outputs"
-test -f 3dslibris.cia
+test -f Manga3DS.cia
 test -f 3dslibris-debug.cia
-test -f 3dslibris.3dsx
+test -f Manga3DS.3dsx
 test -f 3dslibris-debug.3dsx
-test -f 3dslibris.smdh
-test -f 3dslibris.elf
-test -f dist/3dslibris-sdmc.zip
-test -f dist/3dslibris-source.tar.gz
+test -f Manga3DS.smdh
+test -f Manga3DS.elf
+test -f dist/Manga3DS-sdmc.zip
+test -f dist/Manga3DS-source.tar.gz
 test -f dist/romfs/3ds/3dslibris/font/LiberationSerif-Regular.ttf
-test -f dist/romfs/3ds/3dslibris/resources/3DSLibris_dark_small.jpg
-test -f dist/romfs/3ds/3dslibris/resources/3DSLibris_light_small.jpg
+test -f dist/romfs/3ds/3dslibris/resources/Manga3DS_dark_small.jpg
+test -f dist/romfs/3ds/3dslibris/resources/Manga3DS_light_small.jpg
 
 cat <<EOF
 Build complete.
 
 Outputs:
-  $ROOT/3dslibris.cia
+  $ROOT/Manga3DS.cia
   $ROOT/3dslibris-debug.cia
-  $ROOT/3dslibris.3dsx
+  $ROOT/Manga3DS.3dsx
   $ROOT/3dslibris-debug.3dsx
-  $ROOT/3dslibris.smdh
-  $ROOT/3dslibris.elf
-  $ROOT/dist/3dslibris-sdmc.zip
-  $ROOT/dist/3dslibris-source.tar.gz
+  $ROOT/Manga3DS.smdh
+  $ROOT/Manga3DS.elf
+  $ROOT/dist/Manga3DS-sdmc.zip
+  $ROOT/dist/Manga3DS-source.tar.gz
 EOF

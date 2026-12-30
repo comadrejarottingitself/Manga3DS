@@ -237,13 +237,13 @@ int main() {
   ExpectNonEmpty("GetIconDir exists", paths::GetIconDir());
   ExpectNonEmpty("GetResourceBase exists", paths::GetResourceBase());
 
-  ExpectPathPrefix("book dir prefix", paths::GetBookDir(), "sdmc:/3ds/3dslibris/");
+  ExpectPathPrefix("book dir prefix", paths::GetBookDir(), "sdmc:/3ds/manga3ds/");
   ExpectPathPrefix("romfs book dir prefix", paths::kRomfsBookDir, "romfs:/3ds/3dslibris/");
-  ExpectPathPrefix("font dir prefix", paths::GetFontDir(), "sdmc:/3ds/3dslibris/");
-  ExpectPathPrefix("resource dir prefix", paths::GetResourceDir(), "sdmc:/3ds/3dslibris/");
-  ExpectPathPrefix("cache dir prefix", paths::GetCacheBaseDir(), "sdmc:/3ds/3dslibris/");
-  ExpectPathPrefix("log file prefix", paths::GetLogFile(), "sdmc:/3ds/3dslibris/");
-  ExpectPathPrefix("prefs file prefix", paths::GetPrefsFile(), "sdmc:/3ds/3dslibris/");
+  ExpectPathPrefix("font dir prefix", paths::GetFontDir(), "sdmc:/3ds/manga3ds/");
+  ExpectPathPrefix("resource dir prefix", paths::GetResourceDir(), "sdmc:/3ds/manga3ds/");
+  ExpectPathPrefix("cache dir prefix", paths::GetCacheBaseDir(), "sdmc:/3ds/manga3ds/");
+  ExpectPathPrefix("log file prefix", paths::GetLogFile(), "sdmc:/3ds/manga3ds/");
+  ExpectPathPrefix("prefs file prefix", paths::GetPrefsFile(), "sdmc:/3ds/manga3ds/");
 
   {
     const std::string active_base = paths::GetSdmcBase();

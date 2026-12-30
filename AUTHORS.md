@@ -10,6 +10,11 @@
   - Nintendo 3DS port (`3dslibris`)
   - UI/UX adaptation, format support expansion, performance work, and repository hardening
 
+## Manga3DS development
+- **comadreja**
+  - Manga3DS project direction and development, including the manga-specific interface, catalogues, reading modes, tutorial, visual identity, and release validation.
+  - Builds on the original projects credited above, with AI-assisted implementation and testing.
+
 ## Attribution policy in source files
 - Files derived from `dslibris` should preserve origin attribution to Ray Haleblian.
 - Modified files should include a concise note indicating that they were adapted/extended for `3dslibris` by Rigle.

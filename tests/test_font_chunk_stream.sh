@@ -5,7 +5,7 @@ if ! command -v pkg-config >/dev/null || ! pkg-config --exists freetype2; then
   echo "SKIP: native FreeType development files unavailable"
   exit 77
 fi
-export TEST_FONT_DIR="$TEST_ROOT/sdmc/3ds/3dslibris/font"
+export TEST_FONT_DIR="$TEST_ROOT/sdmc/3ds/manga3ds/font"
 FT_FLAGS=()
 while IFS= read -r flag; do
   [ -n "$flag" ] && FT_FLAGS+=("$flag")

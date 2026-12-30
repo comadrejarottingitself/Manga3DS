@@ -1,7 +1,7 @@
-3dslibris Licensing Overview
+Manga3DS Licensing Overview
 ============================
 
-This repository contains `3dslibris` source code together with MuPDF-based
+This repository contains Manga3DS, derived from `3dslibris` and `dslibris`, together with MuPDF-based
 document rendering components.
 
 Licensing in this tree is therefore split into two layers:
@@ -13,7 +13,7 @@ Licensing in this tree is therefore split into two layers:
    edition is licensed under the `GNU Affero General Public License v3 or later`
    in [LICENSES/AGPL-3.0-or-later.txt](LICENSES/AGPL-3.0-or-later.txt).
 
-As a result, the distributed `3dslibris` application should be treated as an
+As a result, the distributed Manga3DS application should be treated as an
 `AGPL v3 or later` combined work. Preserve the original file-level notices for
 GPL-covered code, and comply with the corresponding-source and notice
 obligations described in:

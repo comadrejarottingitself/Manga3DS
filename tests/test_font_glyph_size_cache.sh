@@ -5,7 +5,7 @@ if ! command -v pkg-config >/dev/null || ! pkg-config --exists freetype2; then
   echo "SKIP: native FreeType development files unavailable"
   exit 77
 fi
-export TEST_ADVANCE_FONT_DIR="$TEST_ROOT/sdmc/3ds/3dslibris/font"
+export TEST_ADVANCE_FONT_DIR="$TEST_ROOT/sdmc/3ds/manga3ds/font"
 export TEST_ADVANCE_FALLBACK="$TEST_ROOT/third_party/mupdf/resources/fonts/noto/NotoSerifArmenian-Regular.otf"
 FT_FLAGS=()
 while IFS= read -r flag; do

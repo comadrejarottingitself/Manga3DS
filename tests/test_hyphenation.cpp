@@ -9,7 +9,7 @@
 
 using hyphenation::Hyphenator;
 
-static const char *kDir = "sdmc/3ds/3dslibris/hyph";
+static const char *kDir = "sdmc/3ds/manga3ds/hyph";
 
 static std::vector<uint32_t> Decode(const char *s) {
   std::vector<uint32_t> out;

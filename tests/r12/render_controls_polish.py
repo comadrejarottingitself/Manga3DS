@@ -12,7 +12,7 @@ out=Path(sys.argv[1]).resolve();out.mkdir(parents=True,exist_ok=True)
 with tempfile.TemporaryDirectory() as td:
  t=Path(td);alpha=[];glyphs=[];fonts=[]
  for size in (12,14,18):
-  font=ImageFont.truetype(str(root/'sdmc/3ds/3dslibris/font/LiberationSans-Regular.ttf'),size);asc,desc=font.getmetrics();first=len(glyphs)
+  font=ImageFont.truetype(str(root/'sdmc/3ds/manga3ds/font/LiberationSans-Regular.ttf'),size);asc,desc=font.getmetrics();first=len(glyphs)
   for cp in list(range(32,127))+list(range(160,256))+list(range(0x400,0x460)):
    ch=chr(cp);l,top,r,b=font.getbbox(ch,anchor='ls');w=r-l;h=b-top;start=len(alpha)
    if w>0 and h>0:

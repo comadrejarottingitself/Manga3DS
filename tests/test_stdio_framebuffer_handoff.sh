@@ -7,7 +7,7 @@ if ! command -v pkg-config >/dev/null || ! pkg-config --exists freetype2; then
 fi
 TASK_TMP="$(mktemp -d)"
 trap 'rm -rf "$TASK_TMP"' EXIT
-export TEST_STDIO_FONT_DIR="$TEST_ROOT/sdmc/3ds/3dslibris/font"
+export TEST_STDIO_FONT_DIR="$TEST_ROOT/sdmc/3ds/manga3ds/font"
 python3 "$TEST_ROOT/tests/extract_test_function.py" "$TEST_ROOT/source/app/app.cpp" \
   'void App::InitScreens(' > "$TASK_TMP/stdio_handoff.inc"
 FT_FLAGS=()

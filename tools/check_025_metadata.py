@@ -8,7 +8,7 @@ romfs=root/'dist/romfs/3ds/3dslibris/licenses'
 expected={'AUTHORS.md','THIRD_PARTY_NOTICES.md','LICENSE.txt','AGPL-3.0-or-later.txt','GPL-2.0-or-later.txt','Ani3DS-GPL-3.txt','MANGA-CLI.txt','PDF_SOURCE_RELEASE.md','MuPDF-COPYING.txt','DjVuLibre-COPYING.txt','DjVuLibre-COPYRIGHT.txt','WebP-COPYING.txt','AVIF-LICENSE.txt','libyuv-LICENSE.txt','AOM-LICENSE.txt','Liberation-Fonts.txt','DejaVu-Fonts.txt','barlow-condensed-OFL.txt','dm-sans-OFL.txt','OFL-1.1.txt','Apache-2.0.txt'}
 assert set(p.name for p in romfs.iterdir() if p.is_file())>=expected
 for name,source in [('AUTHORS.md','AUTHORS.md'),('THIRD_PARTY_NOTICES.md','THIRD_PARTY_NOTICES.md'),('LICENSE.txt','LICENSE'),('AGPL-3.0-or-later.txt','LICENSES/AGPL-3.0-or-later.txt'),('GPL-2.0-or-later.txt','LICENSES/GPL-2.0-or-later.txt')]:assert (romfs/name).read_bytes()==(root/source).read_bytes()
-assert (root/'sdmc/3ds/3dslibris/book/QuickStart.txt').is_file()
+assert (root/'sdmc/3ds/manga3ds/book/QuickStart.txt').is_file()
 
 def check_smdh(p):
  d=p.read_bytes();assert d[:4]==b'SMDH' and len(d)==0x36c0

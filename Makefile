@@ -113,11 +113,12 @@ EXPAT_CONTEXT_BYTES ?= 0
 SDMC_TEMPLATE	:=	sdmc
 DISTDIR		:=	dist
 SDMC_DISTROOT	:=	$(DISTDIR)/sdmc
-SDMC_APPDIR	:=	$(SDMC_DISTROOT)/3ds/$(TARGET)
-SDMC_TEMPLATE_APPDIR := $(SDMC_TEMPLATE)/3ds/$(TARGET)
+SDMC_APPDIR	:=	$(SDMC_DISTROOT)/3ds/manga3ds
+SDMC_TEMPLATE_APPDIR := $(SDMC_TEMPLATE)/3ds/manga3ds
 SDMC_ZIP	:=	$(DISTDIR)/$(TARGET)-sdmc.zip
-SOURCE_ZIP	:=	$(DISTDIR)/$(BASE_TARGET)-source.tar.gz
+SOURCE_ZIP	:=	$(DISTDIR)/Manga3DS-source.tar.gz
 ROMFS		:=	$(DISTDIR)/romfs
+# Retain the existing internal ROMFS layout; runtime readers depend on it.
 ROMFS_RUNTIME_APPDIR := $(ROMFS)/3ds/$(BASE_TARGET)
 
 MUPDF_ROOT	:=	third_party/mupdf
@@ -365,15 +366,15 @@ endif
 
 stage-romfs:
 	@echo staging romfs runtime ...
-	@[ -d "$(SDMC_TEMPLATE)/3ds/$(BASE_TARGET)/font" ] || (echo "Missing $(SDMC_TEMPLATE)/3ds/$(BASE_TARGET)/font"; exit 1)
-	@[ -d "$(SDMC_TEMPLATE)/3ds/$(BASE_TARGET)/resources" ] || (echo "Missing $(SDMC_TEMPLATE)/3ds/$(BASE_TARGET)/resources"; exit 1)
-	@[ -d "$(SDMC_TEMPLATE)/3ds/$(BASE_TARGET)/book" ] || (echo "Missing $(SDMC_TEMPLATE)/3ds/$(BASE_TARGET)/book"; exit 1)
-	@[ -d "$(SDMC_TEMPLATE)/3ds/$(BASE_TARGET)/hyph" ] || (echo "Missing $(SDMC_TEMPLATE)/3ds/$(BASE_TARGET)/hyph"; exit 1)
+	@[ -d "$(SDMC_TEMPLATE_APPDIR)/font" ] || (echo "Missing $(SDMC_TEMPLATE_APPDIR)/font"; exit 1)
+	@[ -d "$(SDMC_TEMPLATE_APPDIR)/resources" ] || (echo "Missing $(SDMC_TEMPLATE_APPDIR)/resources"; exit 1)
+	@[ -d "$(SDMC_TEMPLATE_APPDIR)/book" ] || (echo "Missing $(SDMC_TEMPLATE_APPDIR)/book"; exit 1)
+	@[ -d "$(SDMC_TEMPLATE_APPDIR)/hyph" ] || (echo "Missing $(SDMC_TEMPLATE_APPDIR)/hyph"; exit 1)
 	@mkdir -p "$(ROMFS_RUNTIME_APPDIR)"
-	@cp -a "$(SDMC_TEMPLATE)/3ds/$(BASE_TARGET)/book/." "$(ROMFS_RUNTIME_APPDIR)/book/"
-	@cp -a "$(SDMC_TEMPLATE)/3ds/$(BASE_TARGET)/font/." "$(ROMFS_RUNTIME_APPDIR)/font/"
-	@cp -a "$(SDMC_TEMPLATE)/3ds/$(BASE_TARGET)/hyph/." "$(ROMFS_RUNTIME_APPDIR)/hyph/"
-	@cp -a "$(SDMC_TEMPLATE)/3ds/$(BASE_TARGET)/resources/." "$(ROMFS_RUNTIME_APPDIR)/resources/"
+	@cp -a "$(SDMC_TEMPLATE_APPDIR)/book/." "$(ROMFS_RUNTIME_APPDIR)/book/"
+	@cp -a "$(SDMC_TEMPLATE_APPDIR)/font/." "$(ROMFS_RUNTIME_APPDIR)/font/"
+	@cp -a "$(SDMC_TEMPLATE_APPDIR)/hyph/." "$(ROMFS_RUNTIME_APPDIR)/hyph/"
+	@cp -a "$(SDMC_TEMPLATE_APPDIR)/resources/." "$(ROMFS_RUNTIME_APPDIR)/resources/"
 	@mkdir -p "$(ROMFS_RUNTIME_APPDIR)/licenses"
 	@cp ca.pem "$(ROMFS)/ca.pem"
 	@cp LICENSES/Ani3DS-GPL-3.txt "$(ROMFS_RUNTIME_APPDIR)/licenses/"
@@ -384,8 +385,8 @@ stage-romfs:
 	@cp LICENSES/GPL-2.0-or-later.txt "$(ROMFS_RUNTIME_APPDIR)/licenses/GPL-2.0-or-later.txt"
 	@cp LICENSES/AGPL-3.0-or-later.txt "$(ROMFS_RUNTIME_APPDIR)/licenses/AGPL-3.0-or-later.txt"
 	@cp AUTHORS.md "$(ROMFS_RUNTIME_APPDIR)/licenses/AUTHORS.md"
-	@cp "$(SDMC_TEMPLATE)/3ds/$(BASE_TARGET)/font/OFL-1.1.txt" "$(ROMFS_RUNTIME_APPDIR)/licenses/OFL-1.1.txt"
-	@cp "$(SDMC_TEMPLATE)/3ds/$(BASE_TARGET)/font/Apache-2.0.txt" "$(ROMFS_RUNTIME_APPDIR)/licenses/Apache-2.0.txt"
+	@cp "$(SDMC_TEMPLATE_APPDIR)/font/OFL-1.1.txt" "$(ROMFS_RUNTIME_APPDIR)/licenses/OFL-1.1.txt"
+	@cp "$(SDMC_TEMPLATE_APPDIR)/font/Apache-2.0.txt" "$(ROMFS_RUNTIME_APPDIR)/licenses/Apache-2.0.txt"
 	@cp LICENSES/*.txt "$(ROMFS_RUNTIME_APPDIR)/licenses/"
 	@cp third_party/mupdf/COPYING "$(ROMFS_RUNTIME_APPDIR)/licenses/MuPDF-COPYING.txt"
 	@cp third_party/djvulibre/COPYING "$(ROMFS_RUNTIME_APPDIR)/licenses/DjVuLibre-COPYING.txt"
@@ -534,7 +535,7 @@ source-release:
 	@echo building source release ...
 	@mkdir -p $(DISTDIR)
 	@rm -f $(SOURCE_ZIP)
-	@git -C "$(CURDIR)" archive --format=tar --prefix="$(BASE_TARGET)-source/" HEAD \
+	@git -C "$(CURDIR)" archive --format=tar --prefix="Manga3DS-source/" HEAD \
 		| gzip -n > "$(SOURCE_ZIP)"
 	@echo built ... $(SOURCE_ZIP)
 

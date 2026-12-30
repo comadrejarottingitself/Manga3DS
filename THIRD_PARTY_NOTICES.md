@@ -84,7 +84,7 @@ If you redistribute a source bundle, keep those files intact.
 
 ### Bundled runtime fonts
 
-The default font set distributed with `3dslibris` (inside `font/` on SD and in
+The default font set inherited from `3dslibris` and distributed with Manga3DS (inside `font/` on SD and in
 RomFS for `.cia` builds) includes:
 
 **SIL Open Font License 1.1** — `font/OFL-1.1.txt`
@@ -104,7 +104,7 @@ RomFS for `.cia` builds) includes:
 
 ## Hyphenation patterns
 
-`sdmc/3ds/3dslibris/hyph/*.hyb` are compiled from the hyph-utf8 TeX patterns
+`sdmc/3ds/manga3ds/hyph/*.hyb` are compiled from the hyph-utf8 TeX patterns
 (MIT, BSD-3-Clause, LPPL or a permissive copy notice depending on language).
 Sources, authors and licence headers: `third_party/hyph-utf8/`.
 

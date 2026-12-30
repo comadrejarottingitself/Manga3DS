@@ -2,7 +2,7 @@
 """Convert hyph-utf8 TeX pattern files into compact .hyb binary files.
 
 Usage: python3 -I tools/hyph/build_patterns.py [src_dir] [out_dir]
-Defaults: third_party/hyph-utf8 -> sdmc/3ds/3dslibris/hyph
+Defaults: third_party/hyph-utf8 -> sdmc/3ds/manga3ds/hyph
 
 Input per language: hyph-<tag>.pat.txt (one pattern per line) and optional
 hyph-<tag>.hyp.txt (exceptions, one word per line with '-' at break points).
@@ -163,7 +163,7 @@ def build(patterns, exceptions):
 
 def main():
     src = sys.argv[1] if len(sys.argv) > 1 else "third_party/hyph-utf8"
-    dst = sys.argv[2] if len(sys.argv) > 2 else "sdmc/3ds/3dslibris/hyph"
+    dst = sys.argv[2] if len(sys.argv) > 2 else "sdmc/3ds/manga3ds/hyph"
     os.makedirs(dst, exist_ok=True)
     for name, tag in sorted(LANGS.items()):
         pats = read_lines(os.path.join(src, "hyph-%s.pat.txt" % tag))

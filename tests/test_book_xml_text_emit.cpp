@@ -861,7 +861,7 @@ void EmitHyph(parsedata_t *p, const char *text, int width, bool justified,
 
 void TestHyphenatedLineFillsExactly() {
   hyphenation::Hyphenator hy;
-  ExpectTrue("load en-us", hy.LoadFile("sdmc/3ds/3dslibris/hyph/en-us.hyb"));
+  ExpectTrue("load en-us", hy.LoadFile("sdmc/3ds/manga3ds/hyph/en-us.hyb"));
   // "ab " leaves pen.x=3; "hyphen-" needs 3+6+1=10 which fits width 11 (the
   // wrap rule keeps pen.x + advance < right_edge) but not width 10.
   parsedata_t p{};
@@ -890,7 +890,7 @@ void TestHyphenatedLineFillsExactly() {
 
 void TestHyphenationNeedsJustifiedBlockForPatterns() {
   hyphenation::Hyphenator hy;
-  ExpectTrue("load en-us", hy.LoadFile("sdmc/3ds/3dslibris/hyph/en-us.hyb"));
+  ExpectTrue("load en-us", hy.LoadFile("sdmc/3ds/manga3ds/hyph/en-us.hyb"));
   parsedata_t p{};
   EmitHyph(&p, "ab hyphenation", 11, false, &hy);
   std::vector<std::string> lines = BufferLines(p);
@@ -900,7 +900,7 @@ void TestHyphenationNeedsJustifiedBlockForPatterns() {
 
 void TestShortAndDigitWordsAreNotHyphenated() {
   hyphenation::Hyphenator hy;
-  ExpectTrue("load en-us", hy.LoadFile("sdmc/3ds/3dslibris/hyph/en-us.hyb"));
+  ExpectTrue("load en-us", hy.LoadFile("sdmc/3ds/manga3ds/hyph/en-us.hyb"));
   parsedata_t p{};
   EmitHyph(&p, "ab computers", 8, true, &hy); // "computers" does not fit
   EmitHyph(&p, "ab abcd123456", 11, true, &hy);
@@ -961,7 +961,7 @@ void TestCompleteParagraphChoosesEarlierSoftHyphen() {
 
 void TestCompleteParagraphChoosesEarlierPatternHyphen() {
   hyphenation::Hyphenator hy;
-  ExpectTrue("load en-us", hy.LoadFile("sdmc/3ds/3dslibris/hyph/en-us.hyb"));
+  ExpectTrue("load en-us", hy.LoadFile("sdmc/3ds/manga3ds/hyph/en-us.hyb"));
   const char *text = "aa bb hyphenation cc ddddd";
   parsedata_t p{};
   EmitHyph(&p, text, 14, true, &hy);
@@ -992,7 +992,7 @@ void TestCompleteParagraphAboveWordLimitKeepsStreaming() {
   for (int i = 5; i < 129; ++i)
     text += " tail";
   hyphenation::Hyphenator hy;
-  ExpectTrue("load en-us", hy.LoadFile("sdmc/3ds/3dslibris/hyph/en-us.hyb"));
+  ExpectTrue("load en-us", hy.LoadFile("sdmc/3ds/manga3ds/hyph/en-us.hyb"));
   parsedata_t p{};
   EmitHyph(&p, text.c_str(), 14, true, &hy);
   const std::vector<uint32_t> tokens(p.buf, p.buf + p.buflen);
@@ -1099,7 +1099,7 @@ void TestCompleteParagraphMatchesExhaustiveWordLayouts() {
 
 void TestAtMostTwoConsecutiveHyphenatedLines() {
   hyphenation::Hyphenator hy;
-  ExpectTrue("load en-us", hy.LoadFile("sdmc/3ds/3dslibris/hyph/en-us.hyb"));
+  ExpectTrue("load en-us", hy.LoadFile("sdmc/3ds/manga3ds/hyph/en-us.hyb"));
   parsedata_t p{};
   for (bool complete : {false, true}) {
     EmitHyph(&p,
@@ -1149,7 +1149,7 @@ std::vector<text_layout_utils::ShapedGlyph> ShapeMono(const char *text) {
 
 void TestLineSimulationMatchesEmission() {
   hyphenation::Hyphenator hy;
-  ExpectTrue("load en-us", hy.LoadFile("sdmc/3ds/3dslibris/hyph/en-us.hyb"));
+  ExpectTrue("load en-us", hy.LoadFile("sdmc/3ds/manga3ds/hyph/en-us.hyb"));
   const char *texts[] = {
       "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu",
       "aa hyphenation hyphenation hyphenation hyphenation hyphenation tail",

@@ -293,8 +293,8 @@ PYUNCLOSED
 # project's en-us dictionary resolves through the SD-relative hyph path.
 export TEST_EPUB_HYPHEN_PATH="$TEST_OUTDIR/hyphen-key.epub"
 export TEST_HYPH_CWD="$TEST_OUTDIR/hyph-cwd"
-mkdir -p "$TEST_HYPH_CWD/sdmc:/3ds/3dslibris"
-ln -sfn "$TEST_ROOT/sdmc/3ds/3dslibris/hyph" "$TEST_HYPH_CWD/sdmc:/3ds/3dslibris/hyph"
+mkdir -p "$TEST_HYPH_CWD/sdmc:/3ds/manga3ds"
+ln -sfn "$TEST_ROOT/sdmc/3ds/manga3ds/hyph" "$TEST_HYPH_CWD/sdmc:/3ds/manga3ds/hyph"
 python3 - "$TEST_ROOT/tests/fixtures/books/basic.epub" "$TEST_EPUB_HYPHEN_PATH" <<'PYHYPH'
 import sys
 import zipfile
