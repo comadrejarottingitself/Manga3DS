@@ -8,6 +8,7 @@
 [![Downloads](https://img.shields.io/github/downloads/comadrejarottingitself/Manga3DS/total?color=3e806e&label=asset%20downloads)](https://github.com/comadrejarottingitself/Manga3DS/releases)
 [![Platform](https://img.shields.io/badge/platform-Nintendo%203DS-232331)](#compatibility)
 [![License](https://img.shields.io/badge/license-open%20source-232331)](LICENSE)
+[![Ko-fi](https://img.shields.io/badge/Ko--fi-Support%20Manga3DS-ae2441?logo=ko-fi&logoColor=white)](https://ko-fi.com/comadrejarotting)
 
 [English](#english) · [Español](#español) · [Русский](#русский) · [Français](#français) · [Português](#português) · [Italiano](#italiano)
 
@@ -172,6 +173,12 @@ ASAN_OPTIONS=detect_leaks=0 bash pruebas-025.sh
 ```
 
 [Issues](https://github.com/comadrejarottingitself/Manga3DS/issues) and contributions are welcome. If the project has helped you, a star is appreciated.
+
+## Support Manga3DS
+
+Manga3DS is free and open source. If you enjoy using it, you can [buy me a coffee on Ko-fi](https://ko-fi.com/comadrejarotting) to support its continued development. Contributions are entirely optional; all features remain free.
+
+Thank you for supporting the project!
 
 ## Credits and licenses
 
