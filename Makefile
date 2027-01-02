@@ -86,7 +86,7 @@ endif
 GFXBUILD	:=	$(BUILD)
 
 DEFAULT_APP_TITLE	:=	Manga3DS
-DEFAULT_APP_DESCRIPTION	:=	Manga3DS 0.2.5
+DEFAULT_APP_DESCRIPTION	:=	Manga3DS 0.3.0
 DEFAULT_APP_AUTHOR	:=	comadreja
 APP_TITLE_OVERRIDE	?=
 APP_DESCRIPTION_OVERRIDE ?=
@@ -162,7 +162,7 @@ VERSION_MICRO	:=	$(word 3,$(subst ., ,$(VERSION_STR)))
 # TMD title revision so HOME can refresh cached metadata after upgrading.
 # TMD micro field is 4 bits; revision 56 uses minor 3, micro 8.
 CIA_VERSION_MINOR := 4
-CIA_VERSION_MICRO := 3
+CIA_VERSION_MICRO := 4
 CIA_MAKEROM_EXTRA	:=
 ifdef ROMFS
 CIA_MAKEROM_EXTRA	+=	-DAPP_ROMFS="$(TOPDIR)/$(ROMFS)"
@@ -402,7 +402,7 @@ mupdf-minimal: $(MUPDF_STAMP)
 .NOTPARALLEL: mupdf-minimal
 
 # Locally modified vendored sources (see third_party/mupdf/VENDORED.txt).
-$(MUPDF_STAMP): $(CURDIR)/scripts/build_mupdf_minimal.sh $(MUPDF_ROOT)/source/fitz/stream-open.c $(MUPDF_ROOT)/source/fitz/load-png.c
+$(MUPDF_STAMP): $(CURDIR)/scripts/build_mupdf_minimal.sh $(MUPDF_ROOT)/source/fitz/stream-open.c $(MUPDF_ROOT)/source/fitz/load-png.c $(MUPDF_ROOT)/source/fitz/filter-dct.c $(MUPDF_ROOT)/Makethird $(MUPDF_ROOT)/Makefile
 	@echo building mupdf minimal ...
 	+@sh "$(CURDIR)/scripts/build_mupdf_minimal.sh"
 	@touch "$@"

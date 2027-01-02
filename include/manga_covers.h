@@ -48,18 +48,17 @@ inline bool webpScaled(const unsigned char*d,size_t bytes,Pixels& out,int tw,int
  WebPFreeDecBuffer(&cfg.output);if(!ok)out.clear();return ok;
 }
 #endif
-inline bool makeThumbnail(const std::string &bytes, Pixels &out,Pixels* high=nullptr,bool qualityOnly=false){
+inline bool makeThumbnailBytes(const unsigned char *d,size_t size,Pixels &out,Pixels* high=nullptr,bool qualityOnly=false){
  out.clear();if(high)high->clear();
  if(qualityOnly&&!high)return false;
- if(bytes.size()<12||bytes.size()>policy::kMaxCoverBytes)return false;
- const auto *d=reinterpret_cast<const unsigned char*>(bytes.data());
+ if(!d||size<12||size>policy::kMaxCoverBytes)return false;
  int w=0,h=0,n=0;
 #ifdef M3_COVER_CODECS
  if(!memcmp(d,"RIFF",4)&&!memcmp(d+8,"WEBP",4)){
-  if(!WebPGetInfo(d,bytes.size(),&w,&h)||!policy::ValidCoverSource(w,h))return false;
-  if(qualityOnly)return optionalSource(w,h)&&webpScaled(d,bytes.size(),*high,hero_cover::Width,hero_cover::Height);
-  const bool ok=webpScaled(d,bytes.size(),out,policy::kThumbWidth,policy::kThumbHeight);
-  if(ok&&high&&highSource(w,h))webpScaled(d,bytes.size(),*high,hero_cover::Width,hero_cover::Height);
+  if(!WebPGetInfo(d,size,&w,&h)||!policy::ValidCoverSource(w,h))return false;
+  if(qualityOnly)return optionalSource(w,h)&&webpScaled(d,size,*high,hero_cover::Width,hero_cover::Height);
+  const bool ok=webpScaled(d,size,out,policy::kThumbWidth,policy::kThumbHeight);
+  if(ok&&high&&highSource(w,h))webpScaled(d,size,*high,hero_cover::Width,hero_cover::Height);
   return ok;
  }
  if(!memcmp(d+4,"ftyp",4)){
@@ -68,7 +67,7 @@ inline bool makeThumbnail(const std::string &bytes, Pixels &out,Pixels* high=nul
   dec->maxThreads=1;dec->ignoreExif=AVIF_TRUE;dec->ignoreXMP=AVIF_TRUE;
   dec->imageDimensionLimit=policy::kCoverMaxHeight;
   dec->imageSizeLimit=qualityOnly?hero_cover::OptionalMaxPixels:policy::kCoverMaxPixels;dec->imageCountLimit=1;
-  if(avifDecoderSetIOMemory(dec.get(),d,bytes.size())!=AVIF_RESULT_OK ||
+  if(avifDecoderSetIOMemory(dec.get(),d,size)!=AVIF_RESULT_OK ||
      avifDecoderParse(dec.get())!=AVIF_RESULT_OK ||
      !policy::ValidCoverSource(dec->image->width,dec->image->height)||
      (qualityOnly&&!optionalSource(dec->image->width,dec->image->height))||
@@ -83,10 +82,13 @@ inline bool makeThumbnail(const std::string &bytes, Pixels &out,Pixels* high=nul
   return ok;
  }
 #endif
- if(!stbi_info_from_memory(d,bytes.size(),&w,&h,&n)||!policy::ValidCoverSource(w,h)||(qualityOnly&&!optionalSource(w,h)))return false;
- auto p=stbi_load_from_memory(d,bytes.size(),&w,&h,&n,3);
+ if(!stbi_info_from_memory(d,size,&w,&h,&n)||!policy::ValidCoverSource(w,h)||(qualityOnly&&!optionalSource(w,h)))return false;
+ auto p=stbi_load_from_memory(d,size,&w,&h,&n,3);
  bool ok=bothFromRGB(p,w,h,out,high,qualityOnly);
  stbi_image_free(p);
  return ok;
+}
+inline bool makeThumbnail(const std::string &bytes,Pixels &out,Pixels* high=nullptr,bool qualityOnly=false){
+ return makeThumbnailBytes(reinterpret_cast<const unsigned char*>(bytes.data()),bytes.size(),out,high,qualityOnly);
 }
 }

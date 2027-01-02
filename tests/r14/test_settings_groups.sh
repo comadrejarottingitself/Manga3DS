@@ -8,8 +8,8 @@ python3 - <<'PY'
 import re,pathlib
 s=pathlib.Path('include/manga_home.inc').read_text()
 rows=re.findall(r'add\(Setting::(\w+),',s)
-old=['Rotation','Controls','Quality','Sharp','Engine','Motion','Theme','Model','Provider','ContentLanguage','Language','Update','Diagnostics','Logs','Tutorial','Licenses','Exit']
-assert set(rows)==set(old+['ReadingGroup','InterfaceGroup','ContentGroup','SystemGroup']) and len(rows)==len(set(rows))==21
+old=['Rotation','Direction','Immersive','Controls','Quality','Sharp','Engine','Motion','Theme','Model','Provider','ContentLanguage','Language','Update','Diagnostics','SessionReport','Logs','Tutorial','Licenses','Exit']
+assert set(rows)==set(old+['ReadingGroup','InterfaceGroup','ContentGroup','SystemGroup']) and len(rows)==len(set(rows))==24
 assert all(re.search(r'action==Setting::'+x+r'\b',s) for x in old)
 assert 'if(opt.known())add(Setting::Engine' in s
 assert 'List opts=onboarding::contentOptions();' in s

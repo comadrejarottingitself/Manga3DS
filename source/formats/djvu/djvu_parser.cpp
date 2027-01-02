@@ -67,7 +67,10 @@ uint8_t Parse(Book *book, const char *path) {
   book->ClearChapters();
   book->ClearTocConfidence();
   // The viewer state takes ownership of the document.
-  book->InitCbzView(path, entries, DetectNew3ds(), NULL, document);
+  if (!book->InitCbzView(path, std::move(entries), DetectNew3ds(), NULL, document)) {
+    delete document;
+    return BOOK_ERR_MEMORY;
+  }
 
   fixed_perf::Document(book, "DJVU_OPEN", path);
   fixed_perf::Record(book, -1, -1, "djvu.open_total",

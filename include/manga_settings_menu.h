@@ -4,14 +4,14 @@ namespace manga_settings_menu {
 // This state affects navigation only. No preference or storage key is changed.
 enum class Page { Root, Reading, Interface, Content, System };
 enum class Setting { ReadingGroup, InterfaceGroup, ContentGroup, SystemGroup,
- Rotation, Controls, Quality, Sharp, Engine, Motion, Theme, Model, Provider,
- ContentLanguage, Language, Diagnostics, Logs, Tutorial, Licenses, Update, Exit };
+ Rotation, Direction, Immersive, Controls, Quality, Sharp, Engine, Motion, Theme, Model, Provider,
+ ContentLanguage, Language, Diagnostics, SessionReport, Logs, Tutorial, Licenses, Update, Exit };
 inline Page GroupOf(Setting action){
  switch(action){
- case Setting::Rotation:case Setting::Controls:case Setting::Quality:case Setting::Sharp:case Setting::Engine:return Page::Reading;
+ case Setting::Rotation:case Setting::Direction:case Setting::Immersive:case Setting::Controls:case Setting::Quality:case Setting::Sharp:case Setting::Engine:return Page::Reading;
  case Setting::Motion:case Setting::Theme:case Setting::Language:return Page::Interface;
  case Setting::Provider:case Setting::ContentLanguage:case Setting::Diagnostics:return Page::Content;
- case Setting::Model:case Setting::Logs:case Setting::Tutorial:case Setting::Licenses:case Setting::Update:return Page::System;
+ case Setting::Model:case Setting::SessionReport:case Setting::Logs:case Setting::Tutorial:case Setting::Licenses:case Setting::Update:return Page::System;
  default:return Page::Root;
  }
 }

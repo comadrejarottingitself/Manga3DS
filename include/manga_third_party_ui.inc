@@ -41,13 +41,14 @@ static void nvLegalPage(const std::string &doc,const std::vector<std::string>&li
  nvAngledButton(b,217,205,98,28,tr("A Siguiente"),page+1<pageCount(lines.size()),NFont::status10);
 }
 static void nvLegalReadPage(const std::string &doc,const std::string&text){
+ if(stop||!aptMainLoop()){stop=true;return;}
  const auto lines=nocturne_legal::wrap(text,300,[&](const std::string&s,size_t begin,size_t end){
   size_t p=begin;unsigned cp=Canvas::nextCodepoint(s,p);(void)end;return int(NFont::ui11.advance[Canvas::glyphIndex(cp)]);
  });
  int page=0, count=nocturne_legal::pageCount(lines.size());bool dirty=true;
  while(aptMainLoop()){
   if(dirty){nvLegalPage(doc,lines,page);gfxFlushBuffers();gfxSwapBuffers();dirty=false;}
-  gspWaitForVBlank();hidScanInput();u32 k=hidKeysDown(),r=hidKeysDownRepeat()|k;
+  gspWaitForVBlank();if(!aptMainLoop()){stop=true;return;}hidScanInput();u32 k=hidKeysDown(),r=hidKeysDownRepeat()|k;
   if(k&(KEY_B|KEY_START))return;
   int delta=0;
   if(r&(KEY_RIGHT|KEY_R|KEY_DOWN)||k&KEY_A)delta=1;

@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/nocturne-025/hero.png" alt="Manga3DS 0.2.5 — Nocturne" width="100%">
+<img src="assets/nocturne_final/LogoMaster.png" alt="Manga3DS" width="100%">
 
 **Your 3DS. Your manga. Your way.**
 
@@ -12,9 +12,9 @@
 
 [English](#english) · [Español](#español) · [Русский](#русский) · [Français](#français) · [Português](#português) · [Italiano](#italiano)
 
-### [Download 0.2.5 — NOCTURNE](https://github.com/comadrejarottingitself/Manga3DS/releases/tag/v0.2.5)
+### [Download 0.3.0 — DEEPNESS](https://github.com/comadrejarottingitself/Manga3DS/releases/tag/v0.3.0)
 
-[**CIA · HOME Menu**](https://github.com/comadrejarottingitself/Manga3DS/releases/download/v0.2.5/Manga3DS-0.2.5.cia) · [**3DSX · Homebrew Launcher**](https://github.com/comadrejarottingitself/Manga3DS/releases/download/v0.2.5/Manga3DS-0.2.5.3dsx) · [**HBL ZIP**](https://github.com/comadrejarottingitself/Manga3DS/releases/download/v0.2.5/Manga3DS-0.2.5-HBL.zip)
+[**CIA · HOME Menu**](https://github.com/comadrejarottingitself/Manga3DS/releases/latest/download/Manga3DS.cia) · [**3DSX · Homebrew Launcher**](https://github.com/comadrejarottingitself/Manga3DS/releases/download/v0.3.0/Manga3DS-0.3.0.3dsx) · [**HBL ZIP**](https://github.com/comadrejarottingitself/Manga3DS/releases/download/v0.3.0/Manga3DS-0.3.0-HBL.zip)
 
 [Install / update](#installation) · [Report a bug](https://github.com/comadrejarottingitself/Manga3DS/issues)
 
@@ -24,19 +24,22 @@
 
 ## English
 
-Manga3DS is a free, open-source, native manga reader for homebrew-enabled Nintendo 3DS systems. **Nocturne 0.2.5** is a substantial refinement of 0.2.0, with faster reading, six interface languages, a new mascot and a compact, configurable interface.
+Manga3DS is a free, open-source, native manga reader for homebrew-enabled Nintendo 3DS systems. **DEEPNESS 0.3.0** expands discovery, library organisation and reading comfort, with a major focus on stability and recovery.
 
-### What's new in 0.2.5
+### What's new in 0.3.0
 
-- **Faster reading:** optimized chapter opening, CBZ indexing, PNG memory use, WebP rendering, page preparation and network connection reuse.
-- **New identity:** redesigned weasel logo and expressive tutorial mascot, integrated startup artwork, classic HOME Menu icon preserved.
-- **Five themes:** Carmine (default), Blue, Violet, Green and Amber.
-- **Six interface languages**, independent of the three catalogue languages.
-- **Improved eight-step tutorial**, including both-screen demonstrations of all four reading modes.
-- **Night-friendly loading:** black opening and page-loading screens; the manga pages themselves are not recolored.
-- **Compact settings:** Reading, Interface, Content and System. Favorites remain on Home.
-- **Verified update downloads:** check GitHub from Settings → System → Check updates. A new release is downloaded and verified before manual installation.
-- Numerous compatibility, stability, download and cache improvements. See the [changelog](CHANGELOG.md).
+- **Discover more manga:** 76 source-dependent filters covering genres, themes, demographics, formats and publication status. Available choices vary by provider and catalogue language.
+- **Smarter library:** custom collections, reading status, per-manga reader preferences and reading statistics.
+- **More comfortable reading:** optional immersive view, improved continuous chapter navigation, right-to-left starting zoom position and refined fixed-layout settings. All four reading modes remain available.
+- **More resilient reader:** improved archive and image integrity checks, guarded memory use, recoverable page errors and preservation of the last successfully displayed page.
+- **Safer metadata:** atomic saves, backed-up progress and recovery of valid preferences, collections, download queues and library data.
+- **Universal QR:** a permanent download link for future stable CIA releases; the verified in-app updater remains available. Installation is manual.
+- **Diagnostics:** a local session report identifies the console model, prior-session outcome, console clock and available SD space without exporting titles or URLs.
+- Six interface languages, the existing three catalogue languages, supported sources, themes and HOME Menu icon remain unchanged.
+
+See the [changelog](CHANGELOG.md) for details.
+
+### Existing interface and themes
 
 | Home | Settings |
 |:--:|:--:|
@@ -51,9 +54,9 @@ Manga3DS is a free, open-source, native manga reader for homebrew-enabled Ninten
 
 </details>
 
-*Actual native 3DS emulator captures, not physical-console photographs.*
+*The screenshots above are native 0.2.5 emulator captures illustrating the existing interface, not physical-console photographs.*
 
-### Performance
+### Previous performance work (0.2.5)
 
 Controlled tests of the exact native builds in Old/New 3DS emulation, using identical local fixtures:
 
@@ -96,21 +99,23 @@ Normal is the recommended general reading mode. The alternative modes were teste
 ### CIA (recommended)
 
 1. Back up your SD card's Manga3DS metadata and downloads.
-2. Install the [0.2.5 CIA](https://github.com/comadrejarottingitself/Manga3DS/releases/download/v0.2.5/Manga3DS-0.2.5.cia) using FBI.
+2. Install the [latest CIA](https://github.com/comadrejarottingitself/Manga3DS/releases/latest/download/Manga3DS.cia) using FBI.
 3. For an update, install over the existing title. **Do not uninstall the previous version or delete its data.**
 
 <div align="center">
 
-<img src="docs/nocturne-025/qr-install-0.2.5.png" alt="Manga3DS 0.2.5 CIA direct download QR for FBI" width="380">
+<img src="docs/QR-universal-030.png" alt="Permanent Manga3DS latest stable CIA download QR for FBI" width="380">
 
 **FBI → Remote Install → Scan QR Code**
+
+This permanent QR points to the latest stable CIA. Existing version-specific QR codes still point to their original versions. If the redirect fails in FBI, use the direct versioned asset from the release page.
 
 </div>
 
 
 ### 3DSX
 
-Download the [3DSX](https://github.com/comadrejarottingitself/Manga3DS/releases/download/v0.2.5/Manga3DS-0.2.5.3dsx) and copy it to `/3ds/manga3ds/Manga3DS.3dsx`, or extract the [HBL ZIP](https://github.com/comadrejarottingitself/Manga3DS/releases/download/v0.2.5/Manga3DS-0.2.5-HBL.zip) to your SD root. Close the app before replacing the executable.
+Download the [3DSX](https://github.com/comadrejarottingitself/Manga3DS/releases/download/v0.3.0/Manga3DS-0.3.0.3dsx) and copy it to `/3ds/manga3ds/Manga3DS.3dsx`, or extract the [HBL ZIP](https://github.com/comadrejarottingitself/Manga3DS/releases/download/v0.3.0/Manga3DS-0.3.0-HBL.zip) to your SD root. Close the app before replacing the executable.
 
 On first setup, choose your interface language and content language independently, then complete the tutorial. The completed setup marker is preserved; replay the tutorial whenever you want from Settings → System.
 
@@ -120,9 +125,9 @@ Open **Settings → System → Check updates**. The app checks the official GitH
 
 ## Compatibility
 
-- New Nintendo 2DS XL: previous equivalent build tested and approved on physical hardware by the developer.
-- Old and New 3DS-class emulation: native launch, CIA executable, local reader and four-mode geometry tested, including fixes for the reported Old 3DS black screen at startup.
-- Physical Old 3DS/2DS and additional models still need community validation. Emulator results are not a guarantee of every real-console configuration.
+- New Nintendo 2DS XL: developer confirmed console validation of 0.3.0.
+- Old and New 3DS-class emulation: native launch, CIA executable, local reader and four-mode geometry tested, including local reading and migration from 0.2.0.
+- Physical Old 3DS/2DS and additional models still need community validation, including the intermittent return to HOME reported on Old 3DS. Emulator results are not a guarantee of every real-console configuration.
 - Requires a homebrew-enabled system and, for online reading, a working internet connection. Unsupported formats or unavailable sources may produce an error.
 
 If you encounter a problem, [open an issue](https://github.com/comadrejarottingitself/Manga3DS/issues) with your exact model, version, CIA/3DSX, source (if relevant), reproduction steps and error. Remove personal data from logs.
@@ -131,33 +136,33 @@ If you encounter a problem, [open an issue](https://github.com/comadrejarottingi
 
 ## Español
 
-Lector de manga nativo, gratuito y de código abierto para Nintendo 3DS con homebrew. **0.2.5 NOCTURNE** incorpora una interfaz y logotipo renovados, cinco temas, seis idiomas de interfaz, tutorial de ocho pasos, ajustes agrupados, carga nocturna, mejoras de velocidad y actualizador con descarga verificada.
+Lector de manga nativo, gratuito y de código abierto para Nintendo 3DS con homebrew. **0.3.0 DEEPNESS** añade 76 filtros según la fuente, colecciones, estadísticas, preferencias por manga, mejoras de lectura continua y recuperación ante errores, y un QR universal para la última versión.
 
 Los idiomas de la aplicación y del manga se eligen por separado. Se mantienen las seis fuentes de español, inglés y ruso; francés, portugués e italiano son idiomas de interfaz. Los cuatro modos de lectura, SD, descargas, favoritos e historial se conservan.
 
-[Instalación](#installation): instala el CIA con FBI sobre la versión anterior, sin desinstalar. La actualización desde Ajustes → Sistema comprueba y descarga el archivo; la instalación es manual. R30P, base de esta actualización, fue aprobada en una New Nintendo 2DS XL física; los perfiles Old/New se verificaron en emulación. Falta validación física ampliada en Old.
+[Instalación](#installation): instala el CIA con FBI sobre la versión anterior, sin desinstalar. La actualización desde Ajustes → Sistema comprueba y descarga el archivo; la instalación es manual. El desarrollador ha confirmado la validación en su New Nintendo 2DS XL; los perfiles Old/New se verificaron en emulación. Falta validación física ampliada en Old.
 
 ## Русский
 
-Бесплатная программа для чтения манги на Nintendo 3DS с homebrew. В версии **0.2.5 NOCTURNE** улучшены скорость чтения, интерфейс, пять цветовых тем и обучение. Доступны шесть языков интерфейса и три языка каталога (английский, испанский и русский), четыре режима чтения, загрузки, избранное и история. Обновления из GitHub загружаются с проверкой; установка CIA через FBI выполняется вручную.
+Бесплатная программа для чтения манги на Nintendo 3DS с homebrew. В версии **0.3.0 DEEPNESS** добавлены фильтры, коллекции, статистика чтения и улучшения стабильности. Доступны шесть языков интерфейса и три языка каталога (английский, испанский и русский), четыре режима чтения, загрузки, избранное и история. Обновления из GitHub загружаются с проверкой; установка CIA через FBI выполняется вручную.
 
 [Установка](#installation): установите CIA поверх предыдущей версии, не удаляя приложение и данные. Работа на реальных устройствах серии Old требует дополнительной проверки.
 
 ## Français
 
-Liseuse de manga native, gratuite et open source pour Nintendo 3DS avec homebrew. **0.2.5 NOCTURNE** améliore la vitesse de lecture, l'interface, le tutoriel, les thèmes et le téléchargement vérifié des mises à jour. Le français est disponible pour l'interface ; les catalogues restent en anglais, espagnol et russe. Quatre modes de lecture, favoris, historique et téléchargements.
+Liseuse de manga native, gratuite et open source pour Nintendo 3DS avec homebrew. **0.3.0 DEEPNESS** ajoute des filtres, des collections, des statistiques de lecture et des améliorations de stabilité. Le français est disponible pour l'interface ; les catalogues restent en anglais, espagnol et russe. Quatre modes de lecture, favoris, historique et téléchargements.
 
 [Installation](#installation) : installez le CIA avec FBI par-dessus la version précédente, sans effacer les données. L'installation des mises à jour reste manuelle.
 
 ## Português
 
-Leitor de mangá nativo, gratuito e de código aberto para Nintendo 3DS com homebrew. **0.2.5 NOCTURNE** melhora a velocidade, a interface, os temas, o tutorial e a verificação de atualizações. O português do Brasil está disponível na interface; os catálogos continuam em inglês, espanhol e russo. Quatro modos de leitura, downloads, favoritos e histórico.
+Leitor de mangá nativo, gratuito e de código aberto para Nintendo 3DS com homebrew. **0.3.0 DEEPNESS** adiciona filtros, coleções, estatísticas de leitura e melhorias de estabilidade. O português do Brasil está disponível na interface; os catálogos continuam em inglês, espanhol e russo. Quatro modos de leitura, downloads, favoritos e histórico.
 
 [Instalação](#installation): instale o CIA pelo FBI sobre a versão anterior, sem apagar os dados. A instalação de atualizações continua manual.
 
 ## Italiano
 
-Lettore manga nativo, gratuito e open source per Nintendo 3DS con homebrew. **0.2.5 NOCTURNE** migliora velocità, interfaccia, temi, tutorial e download verificato degli aggiornamenti. L'italiano è disponibile per l'interfaccia; i cataloghi restano in inglese, spagnolo e russo. Quattro modalità di lettura, download, preferiti e cronologia.
+Lettore manga nativo, gratuito e open source per Nintendo 3DS con homebrew. **0.3.0 DEEPNESS** aggiunge filtri, raccolte, statistiche di lettura e miglioramenti di stabilità. L'italiano è disponibile per l'interfaccia; i cataloghi restano in inglese, spagnolo e russo. Quattro modalità di lettura, download, preferiti e cronologia.
 
 [Installazione](#installation): installare il CIA con FBI sopra la versione precedente, senza cancellare i dati. L'installazione degli aggiornamenti è manuale.
 
@@ -168,8 +173,8 @@ Lettore manga nativo, gratuito e open source per Nintendo 3DS con homebrew. **0.
 Linux, devkitPro/devkitARM, the 3DS build tools and required portlibs. See the Makefile and source tree for vendored decoder dependencies.
 
 ```bash
-bash compilar-025.sh --clean
-ASAN_OPTIONS=detect_leaks=0 bash pruebas-025.sh
+bash compilar-030.sh --clean
+ASAN_OPTIONS=detect_leaks=0 bash pruebas-030.sh
 ```
 
 [Issues](https://github.com/comadrejarottingitself/Manga3DS/issues) and contributions are welcome. If the project has helped you, a star is appreciated.
@@ -187,6 +192,6 @@ Manga3DS builds on dslibris and 3dslibris. See [AUTHORS.md](AUTHORS.md), [LICENS
 <details>
 <summary>Previous releases</summary>
 
-[0.2.0 — NOCTURNE](https://github.com/comadrejarottingitself/Manga3DS/releases/tag/v0.2.0) · [0.1.1 alpha](https://github.com/comadrejarottingitself/Manga3DS/releases/tag/v0.1.1) · [0.1](https://github.com/comadrejarottingitself/Manga3DS/releases/tag/v0.1). Historical QR codes remain for their original releases.
+[0.2.5 — NOCTURNE](https://github.com/comadrejarottingitself/Manga3DS/releases/tag/v0.2.5) · [0.2.0 — NOCTURNE](https://github.com/comadrejarottingitself/Manga3DS/releases/tag/v0.2.0) · [0.1.1 alpha](https://github.com/comadrejarottingitself/Manga3DS/releases/tag/v0.1.1) · [0.1](https://github.com/comadrejarottingitself/Manga3DS/releases/tag/v0.1). Historical QR codes remain for their original releases.
 
 </details>

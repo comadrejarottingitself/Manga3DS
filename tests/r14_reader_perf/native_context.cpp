@@ -20,7 +20,7 @@ fz_locks_context g_mupdf_locks_ctx={nullptr,NoLock,NoLock};
 void InitMuPdfLocks(){}
 namespace manga_online {
 bool IsVirtual(const std::string&){return false;}
-bool Index(const std::string&,std::vector<CbzPageEntry>*){return false;}
+bool Index(const std::string&,std::vector<CbzPageEntry>*,bool*memoryFailure){if(memoryFailure)*memoryFailure=false;return false;}
 bool Read(const CbzPageEntry&,std::vector<unsigned char>*,size_t,const std::atomic<bool>*,Connection*){return false;}
 bool ReadShared(const CbzPageEntry &entry,SharedBytes *out,size_t cap,const std::atomic<bool> *cancel,Connection *c){
  if(!out)return false;out->reset();std::vector<unsigned char> data;

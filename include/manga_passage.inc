@@ -22,27 +22,37 @@ void bind15(const string &target){
  legacyParent15=parent;p.enabled=true;
  auto disk=load("index15"+idof(parent));
  if(disk.size()<2||disk.front()!=parent)return;
- List chapters;int pos=-1;
+ int pos=-1;
  for(size_t i=1;i<disk.size();++i){
   auto &url=disk[i];
   if(url.find_first_of("'\\\"")!=string::npos||url.find("..")!=string::npos)return;
   auto parsed=links("<a href='"+url+"'>",base(parent),parent);
   if(parsed.size()!=1||parsed.front()!=url)return;
-  if(filename(parent,url)==target)pos=(int)chapters.size();
-  chapters.push_back(url);
+  if(filename(parent,url)==target)pos=(int)i-1;
  }
  if(pos<0)return;
- legacyParent15.clear();session.parent=parent;session.pos=pos;session.chapters=move(chapters);
+ disk.erase(disk.begin());
+ legacyParent15.clear();session.parent=parent;session.pos=pos;session.chapters=move(disk);
  session.single=false;session.direct=false;p.enabled=true;
 }
 int tick15(){
  auto &pass=passage15();auto &shown=shown12();auto &a=adjacent15;
  if(!pass.enabled||shown.page<0)return 0;
+ // An APT close can arrive inside a bounded adjacent-image wait, not
+ // only between main-loop frames. Do not call GSP/HID/curl or publish a
+ // new chapter after the OS has signalled close.
+ auto active=[&](){
+  if(!stop&&aptMainLoop())return true;
+  stop=true;pass.edge=0;a.cancelRequest();return false;
+ };
+ if(pass.edge&&!active())return -1;
  if(!legacyParent15.empty()){
   if(!pass.edge)return 0;
   string html;cancel=false;
   if(a.net.get(legacyParent15,html)){
+   if(!active())return -1;
    auto index=fetchChapters(a.net,legacyParent15,html);
+   if(!active())return -1;
    for(size_t i=0;i<index.size();++i){
     if(filename(legacyParent15,index[i])!=shown.file)continue;
     session.parent=legacyParent15;session.pos=(int)i;session.chapters=index;
@@ -52,6 +62,7 @@ int tick15(){
    }
   }
   if(!legacyParent15.empty()){
+   if(!active())return -1;
    pass.edge=0;if(!cancel)notice("Falta el indice de esta serie.");cancel=false;return -1;
   }
  }
@@ -79,12 +90,16 @@ int tick15(){
   if(useful){
    u64 begin=osGetTime();
    for(int frame=0;frame<24&&!updated&&a.handle&&osGetTime()-begin<400;++frame){
-    gspWaitForVBlank();hidScanInput();
+    if(!active())return -1;
+    gspWaitForVBlank();
+    if(!active())return -1;
+    hidScanInput();
     if(hidKeysDown()&KEY_B){audit19::cancel("neighbor_wait_cancel");return -1;}
     updated=a.poll(url,html);
    }
   }
  }
+ if(step&&!active())return -1;
  if(updated){
   if(a.indexReady){
    a.indexReady=false;List list;list.swap(a.indexPages);
@@ -128,7 +143,11 @@ int tick15(){
  cancel=false;
  if(session.single){
   a.cancelRequest();
-  if(!a.net.get(session.parent,html)||!expand15(fetchChapters(a.net,session.parent,html))){
+  const bool fetched=a.net.get(session.parent,html);
+  if(!active())return -1;
+  bool expanded=fetched&&expand15(fetchChapters(a.net,session.parent,html));
+  if(!active())return -1;
+  if(!expanded){
    if(!cancel)notice("No se pudo identificar el capitulo.");
    cancel=false;return -1;
   }
@@ -140,29 +159,47 @@ int tick15(){
  const string next=session.chapters[dest];
  string file=filename(session.parent,next);
  if(exists(file)){
+  if(!active())return -1;
   a.cancelRequest();
   remember(file,session.parent,next);autoTarget15=file;
   audit19::eventf("neighbor_local_open",shown.page,"file_id=%08x reason=downloaded",audit19::urlId(file));
  }else{
-  List urls;
+  List urls;const List*borrowedUrls=nullptr;
+  auto pageUrls=[&]()->const List&{return borrowedUrls?*borrowedUrls:urls;};
   const bool fromPrepared=a.prepared==next&&osGetTime()-a.stamp<300000;
   if(fromPrepared)urls=move(a.urls);
-  else if(session.lastChapter==next&&osGetTime()-session.fetchedAt<90000){urls=session.lastPages;audit19::eventf("neighbor_index",0,"source=session pages=%d",(int)urls.size());}
-  if(urls.empty()){
+  else if(session.lastChapter==next&&osGetTime()-session.fetchedAt<90000&&!session.lastPages.empty()){borrowedUrls=&session.lastPages;audit19::eventf("neighbor_index",0,"source=session pages=%d",(int)pageUrls().size());}
+  if(pageUrls().empty()){
    a.cancelRequest();
-   if(a.net.get(next,html))urls=fetchPages(a.net,next,html);
+   if(a.net.get(next,html)){
+    if(!active())return -1;
+    urls=fetchPages(a.net,next,html);
+   }
   }
-  if(urls.empty()||urls.size()>policy::kMaxPages){
+  if(!active())return -1;
+  if(pageUrls().empty()||pageUrls().size()>policy::kMaxPages){
    a.cancelRequest();
-   if(!cancel){audit19::eventf("neighbor_failure",0,"reason=%s",urls.empty()?"no_pages":"too_many_pages");}
+   if(!cancel){audit19::eventf("neighbor_failure",0,"reason=%s",pageUrls().empty()?"no_pages":"too_many_pages");}
    cancel=false;return -1;
   }
-  session.lastChapter=next;session.lastPages=urls;session.fetchedAt=osGetTime();
   file="Online - "+file;
-  manga_online::Prepare(file,next,urls);
+  const int pageCount=(int)pageUrls().size();
+  const string targetUrl=step>0?pageUrls().front():pageUrls().back();
+  List cacheCandidate;
+  if(!borrowedUrls&&pageListCopyAllowed15(pageUrls()))cacheCandidate=pageUrls();
+  auto prepare=[&](){return borrowedUrls?manga_online::Prepare(file,next,*borrowedUrls,online):manga_online::PrepareOwned(file,next,urls,online);};
+  bool prepared=prepare();
+  if(!prepared&&!cacheCandidate.empty()){List().swap(cacheCandidate);prepared=prepare();}
+  if(!prepared){
+   a.clear();audit19::cancel("neighbor_prepare_failed");
+   if(!stop&&!cancel)notice(tr("Memoria insuficiente para abrir el archivo"));
+   return -1;
+  }
+  if(!borrowedUrls){session.lastPages.swap(cacheCandidate);List().swap(cacheCandidate);}
+  if(session.lastPages.empty()){session.lastChapter.clear();session.fetchedAt=0;}
+  else{session.lastChapter=next;session.fetchedAt=osGetTime();}
   int hits=0;
   bool adopted=false;
-  const string targetUrl=step>0?urls.front():urls.back();
   if(fromPrepared&&a.handle&&a.prepared==next&&a.imageUrl==targetUrl&&a.active==targetUrl){
    manga_online::AdoptedTransferSource src;
    src.transferId=a.transferId;src.url=a.imageUrl;src.referer=next;src.started=a.started;
@@ -170,7 +207,7 @@ int tick15(){
    if(manga_online::AdoptTransfer(src)){
     a.multi=nullptr;a.handle=nullptr;a.active.clear();a.imageUrl.clear();a.body.clear();
     adopted=true;
-    audit19::prediction("image_adopted",step>0?0:(int)urls.size()-1,audit19::urlId(src.url),"inflight",-1,-1,0,src.transferId);
+    audit19::prediction("image_adopted",step>0?0:pageCount-1,audit19::urlId(src.url),"inflight",-1,-1,0,src.transferId);
    }else a.body.swap(src.body);
   }
   if(a.prepared==next)for(auto &item:a.images16){
@@ -183,6 +220,7 @@ int tick15(){
   autoTarget15=string(manga_online::Folder())+"/"+file;
   audit19::chapter(step>0?"next_chapter":"prev_chapter",step,session.pos,dest,shown.page,audit19::urlId(next),osGetTime()-navStart,("prepared="+to_string(fromPrepared?1:0)+" hits="+to_string(hits)+" adopted="+to_string(adopted?1:0)).c_str());
  }
+ if(!active()){autoTarget15.clear();return -1;}
  audit19::begin(step>0?"neighbor_next":"neighbor_prev");
  pass.from=session.pos;
  session.pos=dest;session.direct=false;session.single=false;

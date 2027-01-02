@@ -1,4 +1,5 @@
 #include "manga_reader_options.h"
+#include "manga_progress.h"
 /*
     3dslibris - fixed_layout_reader_input.cpp
     New 3DS reader module by Rigle.
@@ -136,8 +137,11 @@ bool HandleInBook(App &app, Book *book, Text *ts, const FrameInput &input,
         !orientation_utils::IsLandscape(app.render_orientation)) {
       const int target = book_view_utils::AdvancePair(
           (int)book->GetPosition(), (int)pagecount, direction);
-      if (target == (int)book->GetPosition())
+      if (target == (int)book->GetPosition()) {
+        m3::passage15().request(direction,(int)book->GetPosition(),pagecount,m3::shown12().page);
         return false;
+      }
+      *pagecurrent=(uint16_t)target;
       return book_nav::SetPage(book, ts, (uint16_t)target, true);
     }
     return book_nav::TurnPage(book, ts, pagecurrent, pagecount, direction);

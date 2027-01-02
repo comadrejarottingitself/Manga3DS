@@ -603,7 +603,7 @@ void SettingsController::PrefsDraw() {
   ts->SetScreen(ts->screenleft);ts->ClearScreen();
   nocturne_legacy::field(ts,true,34);
   ts->SetStyle(TEXT_STYLE_BROWSER);
-  ts->SetPen(16,25);ts->PrintString("Manga3DS / Nocturne");
+  ts->SetPen(16,25);ts->PrintString("Manga3DS / DEEPNESS");
   nocturne_legacy::end(ts);
   if (app_.IsBookSettingsContext() && app_.IsPrefsLayoutNoticePending() &&
       app_.GetCurrentBook() && app_.BookNeedsRelayout(app_.GetCurrentBook())) {
@@ -1325,7 +1325,7 @@ void SettingsController::PrefsRefreshButton(int index) {
                     : std::string("global style customization"));
     if (is_book_ctx && book && !book->UsesTextLayoutSettings()) {
       button.SetLabel2(
-          std::string(loc("(PDF fixed)")));
+          std::string(loc(cbz ? "(fixed layout)" : "(PDF fixed)")));
     } else {
       button.SetLabel2(
           std::string(">"));
@@ -1512,7 +1512,7 @@ void SettingsController::PrefsRefreshButton(int index) {
     button.SetLabel1(loc("bookmarks"));
     if (is_book_ctx && book && !book->SupportsBookmarks()) {
       button.SetLabel2(
-          std::string(loc("(PDF disabled)")));
+          std::string(loc(cbz ? "(not available)" : "(PDF disabled)")));
     } else {
       button.SetLabel2(
           (is_book_ctx && book) ? std::string(">")

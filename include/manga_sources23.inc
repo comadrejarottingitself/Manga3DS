@@ -50,6 +50,7 @@ struct Probe23 {
  long status=0;
  int curl=0;
  string state="Pendiente";
+ bool tested=false;
 };
 int providerIndex23b(const string &b){return providerIndex23(b);}
 const char *probeProviderChar(const string &b){return b==K?"K":b==P?"P":b==L?"L":b==RSITE?"R":b==MSITE?"M":"I";}
@@ -110,7 +111,63 @@ string probeState23(bool ok,long ms,int rc,long status,const string &stage){
  if(status==200&&(stage=="Capitulos"||stage=="Ficha"||stage=="Busqueda"))return "Error de formato";
  return "Error HTTP";
 }
+enum class SourceHint03{None,Clock,Network,Provider,Unknown};
+static SourceHint03 sourceHint03(const Probe23*rows,int count){
+ bool failed=false,network=false,provider=false;
+ for(int i=0;i<count&&i<2;++i){
+  const auto&r=rows[i];if(!r.tested||r.ok)continue;failed=true;
+  if(r.state=="Error TLS")return SourceHint03::Clock;
+  if(r.status==0&&(r.curl==CURLE_COULDNT_RESOLVE_HOST||r.curl==CURLE_COULDNT_CONNECT||r.curl==CURLE_OPERATION_TIMEDOUT))network=true;
+  if(r.status>=400||r.state=="Error de formato"||r.state=="Error de imagen")provider=true;
+ }
+ if(network)return SourceHint03::Network;
+ if(provider)return SourceHint03::Provider;
+ return failed?SourceHint03::Unknown:SourceHint03::None;
+}
+static const char* sourceHintText03(SourceHint03 hint){
+ switch(hint){
+  case SourceHint03::Clock:return "Comprueba fecha y hora.";
+  case SourceHint03::Network:return "Comprueba la conexion Wi-Fi.";
+  case SourceHint03::Provider:return "Prueba otra fuente.";
+  case SourceHint03::Unknown:return "Exporta el informe para revisar.";
+  default:return "";
+ }
+}
+static const char* sourceHintCode03(SourceHint03 hint){
+ switch(hint){case SourceHint03::Clock:return "check-clock-tls";case SourceHint03::Network:return "check-network";case SourceHint03::Provider:return "try-alternate-provider";case SourceHint03::Unknown:return "review-report";default:return "none";}
+}
+static string diagnosticClock03(){
+ const time_t now=time(nullptr);struct tm t;char stamp[48];
+ return localtime_r(&now,&t)&&strftime(stamp,sizeof stamp,"%Y-%m-%d %H:%M",&t)?string(stamp):tr("No disponible");
+}
+// Local-only diagnostic for unexpected HOME exits. No provider probe, account,
+// URLs, book names, filenames, or activity details. The marker is evidence of
+// an unclean prior session, never proof of a crash (e.g. power loss is possible).
+static bool exportSessionReport03(){
+ string report="Manga3DS session diagnostics\nVersion: " BUILD_NAME "\nModel class: "+string(deviceNew3DS?"New":"Old")+" 3DS\nInterface: "+locale::Code(uiLang)+"\nContent: "+locale::Code(contentLanguage)+"\n";
+ report+="Previous app session: "+string(previousExit03)+"\n";
+ report+="Session marker: "+string(exitMarkerWritten03?"available":"unavailable")+"\n";
+ report+="Unified library writes: "+string(libraryReady?"ready":"disabled")+"\n";
+ report+="Console clock: "+diagnosticClock03()+"\n";
+ uint64_t freeBytes=0,totalBytes=0;if(querySdFree(freeBytes,totalBytes))report+="SD free bytes: "+to_string(freeBytes)+"\n";
+ report+="Note: unclean does not prove a crash; power loss or forced closure can also cause it.\n";
+ report+="system-exit: the console requested closure; unclassified-return: no known explicit or system exit signal. Neither alone proves a crash.\n";
+ const string file=path("session-report.txt");
+ return report.size()<=4096&&atomicReplace(file,report)&&fileMatchesText(file,report);
+}
+static bool exportSourceReport03(const string*bases,const Probe23*rows,int count){
+ // Deliberately never serialize response bodies, manga names, URLS or file paths.
+ string report="Manga3DS source diagnostics\nVersion: " BUILD_NAME "\nModel class: "+string(deviceNew3DS?"New":"Old")+" 3DS\nInterface: "+locale::Code(uiLang)+"\nContent: "+locale::Code(contentLanguage)+"\n";
+ report+="Previous app session: "+string(previousExit03)+"\n";
+ report+="Session marker: "+string(exitMarkerWritten03?"available":"unavailable")+"\n";
+ report+="Suggested check: "+string(sourceHintCode03(sourceHint03(rows,count)))+"\n";
+ time_t now=time(nullptr);struct tm t;char stamp[48];if(localtime_r(&now,&t)&&strftime(stamp,sizeof stamp,"%Y-%m-%d %H:%M:%S",&t))report+="Console clock: "+string(stamp)+"\n";else report+="Console clock: unavailable\n";
+ uint64_t freeBytes=0,totalBytes=0;if(querySdFree(freeBytes,totalBytes))report+="SD free bytes: "+to_string(freeBytes)+"\n";
+ for(int i=0;i<count&&i<2;i++){const auto&r=rows[i];report+=string("Provider: ")+probeProviderChar(bases[i])+"\n";if(!r.tested){report+="Result: untested\n";continue;}report+="Stage: "+r.stage+"\nResult: "+r.state+"\nHTTP: "+to_string(r.status)+"\nCURL: "+to_string(r.curl)+"\nElapsed ms: "+to_string(r.ms)+"\n";}
+ if(report.size()>4096)return false;persistDrainReturnMain();return atomicReplace(path("source-diagnostics.txt"),report)&&fileMatchesText(path("source-diagnostics.txt"),report);
+}
 void diagnostics23(){
+ if(stop||!aptMainLoop()){stop=true;return;}
  const string before=err;
  const List active=locale::ProvidersFor(contentLanguage);
  const string bases[2]={active.size()>0?active[0]:K,active.size()>1?active[1]:P};
@@ -125,10 +182,12 @@ void diagnostics23(){
    net.isolated=true;
    const string b=bases[i];
    display("Comprobar fuentes",{},0,"B  Cancelar",name23(b)+"   /   "+to_string(i+1)+"/"+to_string(count));
+   if(stop||cancel)break;
    u64 start=osGetTime();
    const bool slow=(b==L||b==I);
    rows[i].ok=probe23(net,b,rows[i],start+(slow?35000:15000),slow?25000L:9L);
    if(stop||cancel)break;
+   rows[i].tested=true;
    rows[i].ms=(long)(osGetTime()-start);
    rows[i].status=status23(net);
    rows[i].curl=result23(net);
@@ -139,7 +198,7 @@ void diagnostics23(){
    audit19::httpf("probe23 provider=%s name=%s run=%d stage=%s ms=%ld status=%ld curl=%d ok=%d state=%s\n",
      probeProviderChar(b),name23(b).c_str(),run,rows[i].stage.c_str(),rows[i].ms,
      rows[i].status,rows[i].curl,rows[i].ok?1:0,rows[i].state.c_str());
-   if(fatal){for(int j=i+1;j<count;++j)rows[j].state="No disponible";break;}
+   if(fatal)break;
   }
   if(stop||cancel)break;
   audit19::flushAll();
@@ -154,21 +213,26 @@ void diagnostics23(){
    a.rect(12,y,376,38,panel);a.rect(12,y,4,38,color);
    a.label(24,y+7,"["+providerLang(bases[i])+"] "+name23(bases[i]),white);
    a.label(268,y+7,to_string(r.ms)+" ms",muted);
-   a.label(24,y+22,ok?tr(slow?"Lenta":"Disponible"):(r.state=="Error TLS"||r.state=="Error HTTP"||r.state=="Error de formato"||r.state=="Error de imagen"||r.state=="Lenta"||r.state=="Tiempo agotado"?tr(r.state.c_str()):tr("No disponible")),color);
+   a.label(24,y+22,!r.tested?tr("No comprobada"):ok?tr(slow?"Lenta":"Disponible"):(r.state=="Error TLS"||r.state=="Error HTTP"||r.state=="Error de formato"||r.state=="Error de imagen"||r.state=="Lenta"||r.state=="Tiempo agotado"?tr(r.state.c_str()):tr("No disponible")),color);
   }
   a.label(16,218,tr("Prueba desde esta consola"),muted);
   d.label(16,30,tr("Conexion, busqueda, ficha, capitulos e imagen"));
-  d.label(16,56,tr("Si fallan ambas, revisa el Wi-Fi."),muted);
-  d.label(16,86,"Logs: r07_http.log",muted);
+  d.label(16,56,tr("Reloj de la consola")+": "+diagnosticClock03(),muted);
+  const auto hint=sourceHint03(rows,count);
+  if(hint!=SourceHint03::None)d.label(16,82,tr(sourceHintText03(hint)),hint==SourceHint03::Clock?0xffc247:muted);
+  d.label(16,112,tr("X Exportar informe"),muted);
   d.label(16,190,fatal?tr("B  Volver"):tr("A  Repetir       B  Volver"),white);
   gfxFlushBuffers();gfxSwapBuffers();
   bool repeat=false,armed=false;
   while(aptMainLoop()){
-   gspWaitForVBlank();hidScanInput();u32 key=hidKeysDown();
+   gspWaitForVBlank();if(!aptMainLoop()){stop=true;break;}hidScanInput();u32 key=hidKeysDown();
    if(key&KEY_B)break;
+   if(key&KEY_X){notice(exportSourceReport03(bases,rows,count)?tr("Informe guardado en la SD"):tr("Error de escritura"));repeat=false;break;}
    if(!(hidKeysHeld()&KEY_A))armed=true;
    if(armed&&!fatal&&(key&KEY_A)){repeat=true;break;}
-   if(key&KEY_START){stop=true;break;}
+   // START has no exit label on this screen. Return to the app menu,
+   // never terminate the process on an accidental press.
+   if(key&KEY_START)break;
   }
   if(!repeat)break;
  }

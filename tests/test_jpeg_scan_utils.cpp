@@ -1,4 +1,5 @@
 #include "formats/common/jpeg_scan_utils.h"
+#include "shared/network_buffer_guard.h"
 #include "test_assert.h"
 
 #include "stb_image.h"
@@ -158,6 +159,18 @@ int main(int argc, char **argv) {
     // Headers cut short must fail cleanly, never read past the buffer.
     jpeg_scan_utils::BuildProgressiveDcOnlyJpeg(progressive.data(), cut, &out);
   }
+  test::ExpectFalse("truncated EOI is rejected",
+                    jpeg_scan_utils::BuildProgressiveDcOnlyJpeg(progressive.data(), progressive.size()-1, &out));
+#if defined(MANGA_NETWORK_BUFFER_TEST)
+  auto &available=network_buffer_guard::TestAvailableBytes();
+  available.store(network_buffer_guard::kSpareHeapBytes);
+  test::ExpectFalse("copy under low heap is declined",
+                    jpeg_scan_utils::BuildProgressiveDcOnlyJpeg(progressive.data(), progressive.size(), &out));
+  test::ExpectTrue("low heap rejection leaves no output",out.empty());
+  available.store(UINT64_MAX);
+  test::ExpectTrue("copy recovers after heap is freed",
+                    jpeg_scan_utils::BuildProgressiveDcOnlyJpeg(progressive.data(), progressive.size(), &out));
+#endif
   std::vector<unsigned char> bad_length = progressive;
   for (size_t i = 2; i + 3 < bad_length.size(); ++i) {
     if (bad_length[i] == 0xFF && bad_length[i + 1] == 0xC2) {

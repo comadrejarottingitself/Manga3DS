@@ -11,6 +11,7 @@ struct Entry { const char *en,*es,*ru,*fr,*pt,*it; };
 static const Entry kEntries[] = {
  {"book style customization","Estilo del libro","Стиль книги","Style du livre","Estilo do livro","Stile del libro"},
  {"(PDF fixed)","(diseño fijo)","(фикс. макет)","(mise en page fixe)","(layout fixo)","(layout fisso)"},
+ {"(fixed layout)","(diseño fijo)","(фикс. макет)","(mise en page fixe)","(layout fixo)","(layout fisso)"},
  {"go to page","Ir a página","К странице","Aller à la page","Ir à página","Vai a pagina"},
  {"(single page)","(una página)","(одна страница)","(une page)","(uma página)","(una pagina)"},
  {"Pg %d / %d >","Pág. %d / %d >","Стр. %d / %d >","P. %d / %d >","Pág. %d / %d >","Pag. %d / %d >"},
@@ -51,7 +52,10 @@ static const Entry kEntries[] = {
  {"go","Ir","ОК","Aller","Ir","Vai"},
  {"CBZ page unavailable","Página CBZ no disponible","Страница CBZ недоступна","Page CBZ indisponible","Página CBZ indisponível","Pagina CBZ non disponibile"},
  {"page %d","página %d","страница %d","page %d","página %d","pagina %d"},
+ {"Page request cancelled","Petición cancelada","Запрос отменён","Requête annulée","Pedido cancelado","Richiesta annullata"},
+ {"page exceeds safe size","Página supera el límite seguro","Страница слишком велика","Page trop grande","Página excede tamanho seguro","Pagina supera il limite sicuro"},
  {"image decode failed","No se pudo leer la imagen","Ошибка декодирования","Échec du décodage","Falha ao decodificar imagem","Errore decodifica immagine"},
+ {"Change page or return to library","Cambia de página o vuelve","Смените страницу или вернитесь","Change de page ou reviens","Mude a página ou volte","Cambia pagina o torna indietro"},
  {"use L/R or B to leave","L/R: página · B: salir","L/R: страница · B: выход","L/R : page · B : quitter","L/R: página · B: sair","L/R: pagina · B: esci"},
  {"Loading page %d / %d...","Cargando página %d / %d...","Загрузка %d / %d...","Chargement %d / %d...","Carregando %d / %d...","Caricamento %d / %d..."},
  {"Page error %d / %d","Error página %d / %d","Ошибка страницы %d / %d","Erreur page %d / %d","Erro página %d / %d","Errore pagina %d / %d"},
@@ -91,10 +95,32 @@ static const Entry kEntries[] = {
  {"no supported image entries found in CBZ","CBZ sin imágenes compatibles","Нет подходящих изображений","Aucune image compatible","Sem imagens compatíveis","Nessuna immagine compatibile"},
  {"zip entry info read failed","Error al leer el ZIP","Ошибка чтения ZIP","Erreur de lecture ZIP","Erro ao ler o ZIP","Errore lettura ZIP"},
  {"zip entry locate failed","No se encontró la entrada ZIP","Запись ZIP не найдена","Entrée ZIP introuvable","Entrada ZIP não encontrada","Voce ZIP non trovata"},
+ {"zip entry CRC mismatch","ZIP dañado (CRC)","Ошибка CRC ZIP","ZIP corrompu (CRC)","ZIP corrompido (CRC)","ZIP danneggiato (CRC)"},
+ {"zip entry size or close mismatch","ZIP incompleto o dañado","ZIP повреждён","ZIP incomplet ou corrompu","ZIP incompleto ou corrompido","ZIP incompleto o danneggiato"},
+ {"zip entry CRC or close mismatch","ZIP incompleto o dañado","ZIP повреждён","ZIP incomplet ou corrompu","ZIP incompleto ou corrompido","ZIP incompleto o danneggiato"},
+ {"zip entry buffer unavailable","Memoria insuficiente","Недостаточно памяти","Mémoire insuffisante","Memória insuficiente","Memoria insufficiente"},
+ {"CBZ bitmap buffer unavailable","Memoria insuficiente","Недостаточно памяти","Mémoire insuffisante","Memória insuficiente","Memoria insufficiente"},
+ {"webp RGB565 buffer unavailable","Memoria insuficiente","Недостаточно памяти","Mémoire insuffisante","Memória insuficiente","Memoria insufficiente"},
+ {"webp decode buffer unavailable","Memoria insuficiente","Недостаточно памяти","Mémoire insuffisante","Memória insuficiente","Memoria insufficiente"},
+ {"scale buffer unavailable","Memoria insuficiente","Недостаточно памяти","Mémoire insuffisante","Memória insuficiente","Memoria insufficiente"},
+ {"bitmap copy buffer unavailable","Memoria insuficiente","Недостаточно памяти","Mémoire insuffisante","Memória insuficiente","Memoria insufficiente"},
+ {"zip entry rejected by size limits","Entrada ZIP demasiado grande","Запись ZIP слишком велика","Entrée ZIP trop grande","Entrada ZIP muito grande","Voce ZIP troppo grande"},
+ {"invalid CBZ RGB565 geometry","Dimensiones de imagen inválidas","Неверные размеры изображения","Dimensions invalides","Dimensões inválidas","Dimensioni non valide"},
+ {"invalid bitmap size","Dimensiones de imagen inválidas","Неверные размеры изображения","Dimensions invalides","Dimensões inválidas","Dimensioni non valide"},
+ {"in-place bitmap scaling unavailable","Escala no disponible","Масштаб недоступен","Échelle indisponible","Escala indisponível","Scala non disponibile"},
  {"empty image buffer","Imagen vacía","Пустое изображение","Image vide","Imagem vazia","Immagine vuota"},
+ {"invalid webp dimensions","Dimensiones WebP no válidas","Неверные размеры WebP","Dimensions WebP invalides","Dimensões WebP inválidas","Dimensioni WebP non valide"},
+ {"webp exceeds safe size","WebP excede el límite seguro","WebP слишком велик","WebP dépasse la taille sûre","WebP excede tamanho seguro","WebP supera il limite sicuro"},
  {"webp decode failed","Error al leer WebP","Ошибка декодирования WebP","Échec du décodage WebP","Erro ao decodificar WebP","Errore decodifica WebP"},
  {"stbi_info failed","Error al leer datos de imagen","Ошибка чтения данных картинки","Erreur de lecture image","Erro ao ler dados da imagem","Errore lettura dati immagine"},
  {"stbi_load failed","Error al cargar imagen","Ошибка загрузки изображения","Erreur de chargement image","Erro ao carregar imagem","Errore caricamento immagine"},
+ {"Invalid image format","Formato de imagen no válido","Неверный формат изображения","Format d'image invalide","Formato de imagem inválido","Formato immagine non valido"},
+ {"Invalid image data","Imagen dañada","Повреждённое изображение","Image corrompue","Imagem corrompida","Immagine danneggiata"},
+ {"Invalid image size","Dimensiones no válidas","Неверный размер изображения","Dimensions invalides","Dimensões inválidas","Dimensioni non valide"},
+ {"Not enough memory","Memoria insuficiente","Недостаточно памяти","Mémoire insuffisante","Memória insuficiente","Memoria insufficiente"},
+ {"Image too large","Imagen demasiado grande","Изображение слишком велико","Image trop grande","Imagem demasiado grande","Immagine troppo grande"},
+ {"Unsupported WebP image","WebP no compatible","WebP не поддерживается","WebP non pris en charge","WebP não suportado","WebP non supportato"},
+ {"Page read error","Error al leer la página","Ошибка чтения страницы","Erreur de lecture de page","Erro ao ler a página","Errore lettura pagina"},
 
 };
 inline const char* Text(Lang lang,const char* key) {
@@ -102,5 +128,31 @@ inline const char* Text(Lang lang,const char* key) {
  return key;
 }
 inline const char* Current(bool cbz,const char* key) {return cbz?Text(UiLanguage(),key):key;}
+// Decoder/library messages are retained verbatim in diagnostic logs. The
+// on-screen copy is bounded and translated even for an unfamiliar exception.
+inline const char* ErrorText(Lang lang,const char* reason) {
+ struct Alias {const char *raw,*label;};
+ static const Alias aliases[]={
+  {"unknown image file format","Invalid image format"},
+  {"not a png image (wrong signature)","Invalid image format"},
+  {"invalid image dimensions","Invalid image size"},
+  {"invalid mupdf image pixmap","Invalid image data"},
+  {"image->get_pixmap failed","Invalid image data"},
+  {"fz_new_context failed","Not enough memory"},
+  {"DC-only JPEG header mismatch","Invalid image data"},
+  {"unsupported oversized online image","Image too large"},
+  {"oversized online JPEG sampling mismatch","Image too large"},
+  {"webp decoder config","Unsupported WebP image"},
+  {"webp decoder unavailable","Unsupported WebP image"},
+  {"invalid decode parameters","Invalid image data"}
+ };
+ if(!reason||!*reason)return Text(lang,"Page read error");
+ for(const auto&a:aliases)if(std::strcmp(a.raw,reason)==0)return Text(lang,a.label);
+ for(const auto&e:kEntries)if(std::strcmp(e.en,reason)==0)return Text(lang,e.en);
+ return Text(lang,"Page read error");
+}
+inline const char* CurrentError(bool cbz,const char* reason) {
+ return cbz?ErrorText(UiLanguage(),reason):reason;
+}
 } // namespace readercopy
 } // namespace m3

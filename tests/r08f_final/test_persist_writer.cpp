@@ -207,6 +207,58 @@ int main() {
   }
   std::printf("PASS shutdown drains return, discards queued index and restarts lazily\n");
 
+  // 4. Moving the large snapshot preserves its buffer all the way to the
+  // worker. A legacy lvalue still takes an independent snapshot.
+  {
+    static std::atomic<uintptr_t> seen{0};
+    static std::atomic<bool> exact{false};
+    Writer w;
+    w.setExecutor([](const Job& j,manga_persist::Result&r){
+      seen.store(reinterpret_cast<uintptr_t>(j.progress.text.data()));
+      exact.store(j.hasProgress&&j.progress.text.size()==262144
+          &&j.progress.text.front()=='p'&&j.progress.text.back()=='z');
+      r.ok1=exact.load();r.ok=r.ok1;return r.ok;
+    });
+    Job j;j.hasProgress=true;j.progress.text.assign(262144,'p');j.progress.text.back()='z';
+    const auto addr=reinterpret_cast<uintptr_t>(j.progress.text.data());
+    auto id=w.submitReturn(std::move(j));std::vector<manga_persist::Result> out;
+    w.drainReturn(out);
+    if(out.size()!=1||out[0].id!=id||!out[0].ok||!exact.load()||seen.load()!=addr||reinterpret_cast<uintptr_t>(out[0].progressText.data())!=addr||out[0].progressText.size()!=262144){
+      std::puts("FAIL moved return snapshot lost ownership or copied");return 1;
+    }
+    Job l;l.hasProgress=true;l.progress.text.assign(262144,'p');l.progress.text.back()='z';
+    const auto addr2=reinterpret_cast<uintptr_t>(l.progress.text.data());
+    out.clear();id=w.submitReturn(l);l.progress.text.front()='q';
+    w.drainReturn(out);
+    if(out.size()!=1||out[0].id!=id||!out[0].ok||!exact.load()||seen.load()==addr2||reinterpret_cast<uintptr_t>(out[0].progressText.data())!=seen.load()||out[0].progressText.front()!='p'){
+      std::puts("FAIL legacy lvalue snapshot lost independence");return 1;
+    }
+    w.shutdown(out);
+  }
+  std::puts("PASS moved return snapshot exact through result, lvalue independent");
+  // A return job can partially succeed: acknowledge the actual progress
+  // write independently, but never return a failed or unacknowledged one.
+  {
+    Writer w;
+    auto make=[](){Job j;j.hasProgress=true;j.hasBookmark=true;j.progress.text=std::string(4096,'x');return j;};
+    w.setExecutor([](const Job&,manga_persist::Result&r){r.ok0=false;r.ok1=true;return false;});
+    auto j=make();auto addr=reinterpret_cast<uintptr_t>(j.progress.text.data());
+    auto id=w.submitReturn(std::move(j));std::vector<manga_persist::Result> out;w.drainReturn(out);
+    if(out.size()!=1||out[0].id!=id||out[0].ok||out[0].ok0||!out[0].ok1||reinterpret_cast<uintptr_t>(out[0].progressText.data())!=addr){
+      std::puts("FAIL partial return lost successful progress acknowledgment");return 1;
+    }
+    w.setExecutor([](const Job&,manga_persist::Result&r){r.ok0=true;r.ok1=false;return false;});
+    out.clear();id=w.submitReturn(make());w.drainReturn(out);
+    if(out.size()!=1||out[0].id!=id||out[0].ok1||!out[0].progressText.empty()){
+      std::puts("FAIL failed progress falsely acknowledged");return 1;
+    }
+    w.setExecutor(nullptr);out.clear();id=w.submitReturn(make());w.drainReturn(out);
+    if(out.size()!=1||out[0].id!=id||out[0].ok1||!out[0].progressText.empty()){
+      std::puts("FAIL missing executor falsely acknowledged");return 1;
+    }
+    w.shutdown(out);
+  }
+  std::puts("PASS partial success, failed and missing executor acknowledgments");
   std::printf("PASS R08F-FINAL persist writer concurrency/queue tests\n");
   return 0;
 }

@@ -8,7 +8,10 @@ bool IsVirtual(const std::string &s){return s.compare(0,14,"manga-online:/")==0;
 bool InitNetwork(){return false;}
 bool Prime15(const std::string&,const std::string&,std::string){return false;}
 std::string opened;
-void Prepare(const std::string&,const std::string&u,const std::vector<std::string>&){opened=u;}
+bool Prepare(const std::string&,const std::string&u,const std::vector<std::string>&,bool){opened=u;return true;}
+bool PrepareOwned(const std::string&,const std::string&u,std::vector<std::string>&urls,bool){opened=u;urls.clear();return true;}
+bool RollbackPreparedTransition(){return false;}
+void CommitPreparedTransition(){}
 }
 CbzArchiveReader::CbzArchiveReader():archive_(nullptr){}
 CbzArchiveReader::~CbzArchiveReader(){}

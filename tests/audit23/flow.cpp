@@ -6,6 +6,8 @@
 #include "formats/cbz/cbz_state.h"
 #include "formats/common/format_limits.h"
 #include "formats/common/image_buffer.h"
+#include "shared/online_page_index.h"
+#include "shared/online_page_identity.h"
 
 #include <algorithm>
 #include <atomic>
@@ -20,6 +22,8 @@
 #include <thread>
 #include <vector>
 
+#include <sys/statvfs.h>
+namespace sd_space_query {bool Query(uint64_t *freeBytes,uint64_t *totalBytes){struct statvfs st{};if(statvfs(".",&st))return false;if(freeBytes)*freeBytes=(uint64_t)st.f_bavail*st.f_frsize;if(totalBytes)*totalBytes=(uint64_t)st.f_blocks*st.f_frsize;return true;}}
 CbzArchiveReader::CbzArchiveReader() : archive_(nullptr) {}
 CbzArchiveReader::~CbzArchiveReader() {}
 namespace battery_utils {
@@ -49,6 +53,18 @@ bool ScaleCbzBitmap(const CbzBitmap &, int, int, bool, CbzBitmap *) {
   return false;
 }
 
+// The menu APT fixture intentionally never reaches these unrelated App or
+// updater routes. Link explicit inert/aborting stubs instead of making any
+// external GitHub request or pretending an update has succeeded.
+App *App::GetInstance(){return nullptr;}
+const reading_stats::Store &App::ReadingStats() const{std::abort();}
+void App::ApplyReadingMode(reading_mode_utils::Mode){std::abort();}
+void App::MarkBookLayoutDirty(){std::abort();}
+namespace manga_updater {
+Result CurlTransport::Get(const std::string&,Request,uint64_t,const Sink&,const Progress&){std::abort();}
+Result Check(Transport&,const std::string&,Release&,const Progress&){std::abort();}
+Result Stage(Transport&,const Release&,const std::string&,Kind,const std::string&,std::string&,const Progress&){std::abort();}
+}
 using namespace m3;
 
 namespace {
@@ -68,6 +84,20 @@ std::string readFile(const std::string &path) {
   std::ifstream in(path, std::ios::binary);
   return std::string((std::istreambuf_iterator<char>(in)),
                      std::istreambuf_iterator<char>());
+}
+
+// A JPEG padded with actual COM marker segments (not junk after EOI).
+// This keeps the production complete-image validation active while exercising
+// exact cache byte/capacity boundaries using synthetic image data.
+std::string largeCompleteJpeg(const std::string& jpeg,size_t target) {
+ if(jpeg.size()>=target||jpeg.size()<4||target-jpeg.size()<4) return jpeg;
+ std::string out;out.reserve(target);out.append(jpeg,0,2);
+ size_t left=target-jpeg.size();
+ while(left){size_t n=std::min<size_t>(left,65537);if(left>n&&left-n<4)n-=4-(left-n);
+  out.push_back(char(0xff));out.push_back(char(0xfe));const unsigned length=unsigned(n-2);
+  out.push_back(char(length>>8));out.push_back(char(length&255));out.append(n-4,'c');left-=n;
+ }
+ out.append(jpeg,2,std::string::npos);return out;
 }
 
 std::string logText(const char *name) {
@@ -315,7 +345,7 @@ void testPredictionFinishedReused() {
         "no duplicate download flagged");
 }
 
-void testPredictionInflightAdopted() {
+void testPredictionInflightAdopted(bool encoded=false) {
   const std::string parent = seriesUrl("adopt-series");
   const std::string chap = chapterUrl("adopt-slow-one");
   saveProgress(parent, chap, 1, 4);
@@ -356,11 +386,32 @@ void testPredictionInflightAdopted() {
   check(manga_online::Index(target, &entries) && entries.size() == 4,
         "index after adoption");
   audit19::drawRequest(1);
-  std::vector<unsigned char> bytes;
-  check(manga_online::Read(entries[1], &bytes,
-                           format_limits::kMaxCbzPageEntryBytes) &&
-            bytes.size() > 2 && bytes[0] == 0xff && bytes[1] == 0xd8,
-        "reader completed adopted transfer");
+  if(encoded){
+    manga_online::EncodedBytes first,second,fail;
+    check(manga_online::ReadEncoded(entries[1],&first,format_limits::kMaxCbzPageEntryBytes)
+       &&first.text&&!first.vec, "adopted transfer returns immutable string");
+    const auto jpeg=readFile(gJpegPath);
+    check(first.size()==jpeg.size()&&memcmp(first.data(),jpeg.data(),jpeg.size())==0,
+       "adopted bytes exact");
+    auto& available=network_buffer_guard::TestAvailableBytes();available.store(network_buffer_guard::kSpareHeapBytes);
+    check(manga_online::ReadEncoded(entries[1],&second,first.size())&&first.text==second.text,
+       "cache reuses adopted allocation under pressure");
+    check(!manga_online::ReadEncoded(entries[1],&fail,first.size()-1)&&!fail,
+       "adopted cache respects output limit");
+    std::atomic<bool> cancel{true};
+    check(!manga_online::ReadEncoded(entries[1],&fail,first.size(),&cancel)&&!fail,
+       "adopted cache respects cancellation");
+    available.store(UINT64_MAX);
+    manga_online::Prepare("Online - next.cbz",chapterUrl("next-after-adopt"),{imageUrl("next-after-adopt",1)});
+    check(first.size()==jpeg.size()&&memcmp(first.data(),jpeg.data(),jpeg.size())==0,
+       "adopted allocation survives generation change");
+  }else{
+    std::vector<unsigned char> bytes;
+    check(manga_online::Read(entries[1], &bytes,
+                             format_limits::kMaxCbzPageEntryBytes) &&
+              bytes.size() > 2 && bytes[0] == 0xff && bytes[1] == 0xd8,
+          "reader completed adopted transfer");
+  }
   audit19::finish(1);
   check(statCount("/img/adopt-slow-one/p2.jpg") == 1,
         "adopted transfer was reused, not duplicated");
@@ -636,6 +687,92 @@ void testSlowInterruptedCancelled() {
         "cancelled transfer not repeated");
 }
 
+static std::chrono::steady_clock::time_point mainCancelDeadline;
+static int mainCancelPolls=0;
+static bool testMainCancelPoll(){++mainCancelPolls;return std::chrono::steady_clock::now()>=mainCancelDeadline;}
+void testMainReaderCancel(){
+ resetRuntime();const auto chap=chapterUrl("main-cancel-recover"),url=imageUrl("trickle-main-cancel",1);manga_online::Prepare("Online - main cancel.cbz",chap,{url});CbzPageEntry e;e.path=url;e.normalized_path=chap;
+ manga_online::Connection conn;conn.singleIdle=true;conn.mainCancel=testMainCancelPoll;mainCancelPolls=0;mainCancelDeadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(60);manga_online::SharedBytes bytes;
+ check(!manga_online::ReadShared(e,&bytes,format_limits::kMaxCbzPageEntryBytes,nullptr,&conn)&&!bytes&&conn.wasCancelled,"foreground cancel aborts without bytes");
+ check(mainCancelPolls>0&&!manga_online::CachedPage(e),"foreground cancelled page not cached");check(statCount("/img/trickle-main-cancel/p1.jpg")<=1,"no automatic retry");
+ conn.mainCancel=nullptr;check(manga_online::ReadShared(e,&bytes,format_limits::kMaxCbzPageEntryBytes,nullptr,&conn)&&bytes,"explicit retry succeeds");
+ conn.mainCancel=testMainCancelPoll;mainCancelPolls=0;mainCancelDeadline=std::chrono::steady_clock::now();bytes.reset();check(manga_online::ReadShared(e,&bytes,format_limits::kMaxCbzPageEntryBytes,nullptr,&conn)&&bytes&&mainCancelPolls==0,"hot hit not polled");
+}
+
+void testLowHeapReceive(){
+ resetRuntime();
+ const auto chap=chapterUrl("heap-recovery"),url=imageUrl("heap-recovery",1);
+ manga_online::SetLowMemory(true);
+ manga_online::Prepare("Online - heap.cbz",chap,{url});
+ CbzPageEntry e;e.path=url;e.normalized_path=chap;
+ manga_online::Connection conn;manga_online::SharedBytes bytes;
+ auto& available=network_buffer_guard::TestAvailableBytes();
+ available.store(network_buffer_guard::kSpareHeapBytes);
+ check(!manga_online::ReadShared(e,&bytes,format_limits::kMaxCbzPageEntryBytes,nullptr,&conn)&&!bytes,
+       "low heap aborts real TLS transfer before allocation");
+ check(!manga_online::CachedPage(e),"rejected transfer not cached");
+ std::string body;
+ char sample[4096]={};
+ check(m3::receive(sample,1,sizeof(sample),&body)==0&&body.empty(),"generic receive rejects growth");
+ check(m3::usReceive(sample,1,sizeof(sample),&body)==0&&body.empty(),"search refuses allocation");
+ check(m3::receiveCover(sample,1,sizeof(sample),&body)==0&&body.empty(),"cover refuses allocation");
+ available.store(UINT64_MAX);
+ check(manga_online::ReadShared(e,&bytes,format_limits::kMaxCbzPageEntryBytes,nullptr,&conn)&&bytes&&!bytes->empty(),
+       "same page succeeds after heap recovers");
+ check(m3::receive(sample,1,sizeof(sample),&body)==sizeof(sample),"metadata receive recovers");
+ const auto nextChap=chapterUrl("heap-cached-copy"),nextUrl=imageUrl("heap-cached-copy",1);
+ manga_online::Prepare("Online - cached heap.cbz",nextChap,{nextUrl});
+ const auto jpeg=readFile(gJpegPath);
+ check(manga_online::Prime15(nextChap,nextUrl,jpeg),"predictive string cached before pressure");
+ e.path=nextUrl;e.normalized_path=nextChap;bytes.reset();
+ available.store(network_buffer_guard::kSpareHeapBytes);
+ check(!manga_online::ReadShared(e,&bytes,format_limits::kMaxCbzPageEntryBytes,nullptr,&conn)&&!bytes,
+       "cached string copy blocked under pressure");
+ check(manga_online::CachedPage(e),"cached original kept");
+ available.store(UINT64_MAX);
+ check(manga_online::ReadShared(e,&bytes,format_limits::kMaxCbzPageEntryBytes,nullptr,&conn)&&bytes,
+       "cached string converts on explicit retry");
+ std::vector<unsigned char> copied;
+ available.store(network_buffer_guard::kSpareHeapBytes);
+ check(!manga_online::Read(e,&copied,format_limits::kMaxCbzPageEntryBytes)&&copied.empty(),
+       "compatibility copy blocked under pressure");
+ available.store(UINT64_MAX);
+ check(manga_online::Read(e,&copied,format_limits::kMaxCbzPageEntryBytes)&&copied.size()==jpeg.size(),
+       "copy recovers and original remains cached");
+}
+void testEncodedCacheView(){
+ resetRuntime();const auto chap=chapterUrl("encoded-view"),url=imageUrl("encoded-view",1);
+ manga_online::SetLowMemory(true);manga_online::Prepare("Online - view.cbz",chap,{url});
+ const auto jpeg=readFile(gJpegPath),large=largeCompleteJpeg(jpeg,1536u*1024u);
+ check(manga_online::Prime15(chap,url,large),"large predictive string cached");
+ CbzPageEntry e;e.path=url;e.normalized_path=chap;
+ manga_online::EncodedBytes first,second,fail;
+ auto& available=network_buffer_guard::TestAvailableBytes();available.store(network_buffer_guard::kSpareHeapBytes);
+ check(manga_online::ReadEncoded(e,&first,large.size())&&first.text&&!first.vec&&first.size()==large.size(),"borrow predictive string even when copy is disallowed");
+ check(manga_online::ReadEncoded(e,&second,large.size())&&second.data()==first.data()&&second.text==first.text,"one shared immutable allocation");
+ check(memcmp(first.data(),large.data(),large.size())==0,"borrowed image bytes exact");
+ check(!manga_online::ReadEncoded(e,&fail,large.size()-1)&&!fail,"borrow does not bypass page limit");
+ std::atomic<bool> cancel{true};check(!manga_online::ReadEncoded(e,&fail,large.size(),&cancel)&&!fail,"borrow respects cancellation");
+ manga_online::SharedBytes legacy;check(!manga_online::ReadShared(e,&legacy,large.size())&&!legacy,"legacy copy still respects heap guard");
+ available.store(UINT64_MAX);
+ const auto next=chapterUrl("encoded-next");List urls={imageUrl("encoded-next",1),imageUrl("encoded-next",2)};
+ manga_online::Prepare("Online - view next.cbz",next,urls);
+ check(memcmp(first.data(),large.data(),large.size())==0,"old borrower alive across prepare");
+ check(manga_online::Prime15(next,urls[0],large)&&!manga_online::Prime15(next,urls[1],large),"retired string still charged to Old cache");
+ first.reset();second.reset();check(manga_online::Prime15(next,urls[1],large),"cache charge released with last borrower");
+ const auto real=chapterUrl("encoded-network"),realUrl=imageUrl("encoded-network",1);
+ manga_online::Prepare("Online - view network.cbz",real,{realUrl});e.path=realUrl;e.normalized_path=real;
+ check(manga_online::ReadEncoded(e,&first,format_limits::kMaxCbzPageEntryBytes)&&first.vec&&!first.text&&first.size()==jpeg.size(),"ordinary HTTPS receive returns shared vector");
+ check(memcmp(first.data(),jpeg.data(),jpeg.size())==0&&statCount("/img/encoded-network/p1.jpg")==1,"actual network bytes exact; one transfer");
+}
+void testOldCacheLimit(){
+ resetRuntime();const auto chap=chapterUrl("old-cache-limit");List urls;for(int i=1;i<=12;++i)urls.push_back(imageUrl("old-cache-limit",i));manga_online::Prepare("Online - old-cache.cbz",chap,urls);manga_online::SetLowMemory(true);const string jpeg=readFile(gJpegPath);int accepted=0;for(auto&u:urls)accepted+=manga_online::Prime15(chap,u,jpeg)?1:0;check(accepted>0&&accepted<=6,"Old device cache capped at six pages");int stored=0;for(auto&u:urls){CbzPageEntry e;e.path=u;e.normalized_path=chap;stored+=manga_online::CachedPage(e)?1:0;}check(stored==accepted&&stored<=6,"Old cache membership bounded");
+ const auto largeChap=chapterUrl("old-cache-bytes");List largeUrls={imageUrl("old-cache-bytes",1),imageUrl("old-cache-bytes",2),imageUrl("old-cache-bytes",3)};
+ manga_online::Prepare("Online - old bytes.cbz",largeChap,largeUrls);const auto large=largeCompleteJpeg(jpeg,1536u*1024u);
+ check(large.size()==1536u*1024u&&m3::imageCompleteBytes((const unsigned char*)large.data(),large.size()),"Old cache large fixture complete");
+ for(size_t i=0;i<largeUrls.size();i++)check(manga_online::Prime15(largeChap,largeUrls[i],large)==(i<2),"Old 4MiB cache byte cap");
+ manga_online::SetLowMemory(false);
+}
 void testRapidPagesAndSelection() {
   resetRuntime();
   const std::string parent = seriesUrl("rapid-series");
@@ -708,6 +845,82 @@ void testRapidPagesAndSelection() {
           return statCount("/img/rapid-b/p1.jpg") == 1;
         }, 1500),
         "prediction B image request count");
+}
+
+void testSplashAptExit(){
+ resetRuntime();
+ nvMotionMode=3;nvMotionModern=false;hostCloseAtVblank=1;
+ nvBoot();
+ fprintf(stderr,"splash_apt_after_close=%d\n",hostVblankAfterClose);
+ check(!hostApt&&hostVblankAfterClose==0,"final splash double buffer must not draw after OS closure");
+ resetRuntime();
+ const string parent=K+"/manga/aborted-boot.888";
+ check(save("saved",{parent}),"prior favorite fixture");remove(path("libraryV2").c_str());
+ libraryReady=false;libraryUnified=uid::Library();owners.clear();memo04.clear();
+ hostApt=false;
+ const bool bootReady=MangaBoot(false);
+ check(!bootReady&&stop&&hostVblankAfterClose==0&&!fileExists(path("libraryV2"))&&!libraryReady,"aborted boot performs no migration or rendering");
+ hostApt=true;stop=false;
+ puts("PASS splash APT closure before initialization and between final buffers");
+}
+
+void testOnlineTransitionRollback(){
+ resetRuntime();
+ const string parent=seriesUrl("rollback-series"),one=chapterUrl("nav-one"),two=chapterUrl("nav-two");
+ configureDirect(parent,{one,two},0,false);
+ Network net;const string oldTarget=session.run(net);
+ check(!oldTarget.empty()&&manga_online::IsVirtual(oldTarget),"old online chapter opened");
+ vector<CbzPageEntry> oldIndex;check(manga_online::Index(oldTarget,&oldIndex)&&oldIndex.size()==4,"old page identity");
+ const string oldFile=oldTarget.substr(14);
+ shown12().file=oldFile;shown12().page=3;shown12().count=4;bind15(oldTarget);
+ passage15().request(1,3,4,3);
+ check(tick15()==1&&session.pos==1&&!autoTarget15.empty(),"new chapter prepared before presentation");
+ const string nextTarget=autoTarget15;
+ vector<CbzPageEntry> nextIndex;check(manga_online::Index(nextTarget,&nextIndex)&&nextIndex.size()==4,"incoming chapter identity");
+ // Simulate the real UI abort path after parse, allocation or preload failure.
+ autoTarget15.clear();MangaTransitionAbort15(oldFile,3,4,true);
+ vector<CbzPageEntry> restored;
+ const bool restoredOld=manga_online::Index(oldTarget,&restored)&&restored.size()==oldIndex.size();
+ fprintf(stderr,"online_abort_old_index_restored=%d\n",(int)restoredOld);
+ check(restoredOld&&session.pos==0&&shown12().file==oldFile&&requested12().page==3,"abort restores outgoing virtual index and session");
+ for(size_t i=0;i<restored.size();++i)check(restored[i].path==oldIndex[i].path&&restored[i].normalized_path==oldIndex[i].normalized_path,"exact outgoing page list restored");
+ check(!manga_online::Index(nextTarget,&nextIndex),"failed incoming identity invalidated");
+ manga_online::SharedBytes bytes;check(manga_online::ReadShared(restored[0],&bytes,format_limits::kMaxCbzPageEntryBytes)&&bytes&&!bytes->empty(),"old chapter can fetch uncached page after abort");
+ // Retry the same transition, then commit it. The rollback snapshot must
+ // be released and must not revive the previous chapter on a later abort.
+ passage15().request(1,3,4,3);
+ check(tick15()==1&&session.pos==1,"transition retries after abort");
+ check(manga_online::Index(autoTarget15,&nextIndex)&&nextIndex.size()==4,"retry incoming chapter index");
+ manga_online::CommitPreparedTransition();
+ check(!manga_online::RollbackPreparedTransition()&&!manga_online::Index(oldTarget,&restored),"committed transition cannot roll back to stale identity");
+ check(manga_online::Index(autoTarget15,&nextIndex)&&nextIndex.size()==4,"committed new chapter remains valid");
+ shown12().file=autoTarget15.substr(14);shown12().page=0;shown12().count=4;
+ MangaStop15();
+ puts("PASS failed online transition restores prior index and can read old page");
+}
+
+void testNeighborAptExit(){
+ resetRuntime();
+ const string parent=seriesUrl("apt-neighbor-series"),one=chapterUrl("nav-one"),two=chapterUrl("slowindex-apt-neighbor");
+ configureDirect(parent,{one,two},0,false);
+ session.direct=false;
+ auto&shown=shown12();shown.file="Online - "+filename(parent,one);shown.page=3;shown.count=4;
+ auto&pass=passage15();pass.enabled=true;pass.edge=1;
+ adjacent15.start(two);check(adjacent15.handle!=nullptr,"slow adjacent index in flight");
+ hostCloseAtVblank=1;
+ const int result=tick15();
+ fprintf(stderr,"neighbor_apt_after_close=%d result=%d stop=%d\n",hostVblankAfterClose,result,(int)stop);
+ check(!hostApt&&hostVblankAfterClose==0&&result<0&&stop&&session.pos==0&&autoTarget15.empty()&&!adjacent15.handle,
+       "OS closure during adjacent wait stops immediately without GSP or transition");
+ hostApt=true;adjacent15.clear();stop=false;cancel=false;
+ resetRuntime();configureDirect(parent,{one,two},0,false);session.direct=false;
+ shown12().file="Online - "+filename(parent,one);shown12().page=3;shown12().count=4;
+ passage15().enabled=true;passage15().edge=1;adjacent15.start(two);
+ hostApt=false;const int closed=tick15();
+ check(closed<0&&stop&&hostVblankAfterClose==0&&session.pos==0&&autoTarget15.empty()&&!adjacent15.handle,
+       "closed OS before adjacent wait performs no rendering or navigation");
+ hostApt=true;adjacent15.clear();stop=false;cancel=false;
+ puts("PASS adjacent transition close before and during predicted wait");
 }
 
 void testBidirectionalChaptersAndLocal() {
@@ -784,6 +997,9 @@ void testBidirectionalChaptersAndLocal() {
         "prepared neighbor cached telemetry");
   check(statCount("/chapter/nav-three") == 1,
         "prepared next index not refetched on navigation");
+  // The host harness skips App::TransitionChapter15 and its successful
+  // MangaOpenResult callback, so explicitly commit the presented chapter.
+  manga_online::CommitPreparedTransition();
   // Restore behavior after forward navigation.
   shown12().file = target3.substr(14);
   shown12().page = 0;
@@ -812,6 +1028,7 @@ void testBidirectionalChaptersAndLocal() {
   check(openLog.find("stage=prev_chapter") != std::string::npos &&
             openLog.find("dir=-1") != std::string::npos,
         "previous chapter telemetry");
+  manga_online::CommitPreparedTransition(); // successful back presentation
   // Backward after resume: saved page is still on disk for the chapter and a
   // backward entry opens the last page as expected by passage logic.
   requested12() = readProgress("Online - " + filename(parent, ch2));
@@ -874,8 +1091,804 @@ void testBidirectionalChaptersAndLocal() {
   audit19::finish(0);
 }
 
+void testMenuAptExit(){
+ resetRuntime();localeReady=languageReady=contentReady=true;uiLang=locale::Lang::En;contentLanguage=locale::Lang::En;tab=0;shelf=0;hostCloseAtVblank=1;hostPushKey(KEY_R);
+ const string target=menu("");const bool homeSafe=target.empty()&&stop&&tab==0&&!hostKeys.empty()&&hostVblankAfterClose==0;
+ fprintf(stderr,"home_apt stop=%d tab=%d key_pending=%lu after=%d\n",(int)stop,tab,(unsigned long)hostKeys.size(),hostVblankAfterClose);
+ resetRuntime();hostCloseAtVblank=1;hostPushKey(KEY_A);Network gridNet;const string parent=K+"/manga/menu-apt.321";List chapters={parent+"/c1"};int pos=0;
+ const int selected=chapterView(parent,chapters,pos,gridNet);
+ const bool gridSafe=selected<0&&stop&&!hostKeys.empty()&&hostVblankAfterClose==0;
+ fprintf(stderr,"grid_apt selected=%d stop=%d key_pending=%lu after=%d\n",selected,(int)stop,(unsigned long)hostKeys.size(),hostVblankAfterClose);
+ resetRuntime();hostApt=false;Network net;string body;
+ const bool ok=net.get(chapterUrl("repeat06"),body);
+ const bool netSafe=!ok&&stop&&net.h==nullptr&&statCount("/chapter/repeat06")==0;
+ fprintf(stderr,"network_apt ok=%d stop=%d handle=%d requests=%d\n",(int)ok,(int)stop,net.h!=nullptr,statCount("/chapter/repeat06"));
+ resetRuntime();hostApt=false;hostPushKey(KEY_B);int r=progress(nullptr,0,0,0,0);
+ bool progressSafe=r!=0&&stop&&!cancel&&!hostKeys.empty();
+ fprintf(stderr,"progress_apt stop=%d cancel=%d key_pending=%lu\n",(int)stop,(int)cancel,(unsigned long)hostKeys.size());
+ check(homeSafe&&gridSafe&&netSafe&&progressSafe,"OS close suppresses stale menu/grid input and network initialization");
+ puts("PASS menu/grid/network APT exit suppresses stale inputs and work");
+}
+
+void testDownloadUiAptExit(){
+ resetRuntime();hostApt=false;display("Abriendo",{},0,"","");
+ const int closed_display=hostVblankAfterClose;const bool display_stopped=stop;
+ resetRuntime();hostApt=false;DownloadProgressInfo closed;downloadManagerFrame(closed,"fixture",0,1,0,0);
+ const int closed_manager=hostVblankAfterClose;const bool manager_stopped=stop;
+ resetRuntime();hostCloseAtVblank=1;Network net;DownloadProgressInfo progress;progress.parent=K+"/manga/ui-apt.321";
+ const string chapter=chapterUrl("repeat06"),file="ui-apt-fixture.cbz";
+ auto r=downloadChapterPipeline(net,chapter,file,&progress,progress.parent,false);
+ const int after_draw=hostVblankAfterClose;const bool cancelled=r.cancelled&&stop&&!exists(file);
+ const int requests=statCount("/chapter/repeat06");
+ resetRuntime();hostApt=false;Network already;DownloadProgressInfo none;none.parent=progress.parent;
+ auto rr=downloadChapterPipeline(already,chapter,"ui-apt-closed.cbz",&none,none.parent,false);
+ const int after_entry=hostVblankAfterClose;const bool entry_cancelled=rr.cancelled&&stop&&!exists("ui-apt-closed.cbz");
+ resetRuntime();display("Abriendo",{},0,"","");const bool normal=hostApt&&!stop&&display_calls==1&&hostVblankAfterClose==0;
+ fprintf(stderr,"download_ui_after_close display=%d manager=%d after_draw=%d entry=%d stopped=%d/%d cancelled=%d/%d requests=%d normal=%d\n",closed_display,closed_manager,after_draw,after_entry,display_stopped,manager_stopped,cancelled,entry_cancelled,requests,normal);
+ check(closed_display==0&&closed_manager==0&&after_draw==0&&after_entry==0&&display_stopped&&manager_stopped&&cancelled&&entry_cancelled&&requests==0&&normal,"download renderer and transfer must stop at OS close without another graphics or network operation");
+ puts("PASS download UI close before/during drawing, no network launch, normal rendering intact");
+}
+
+void testQueueAptExit(){
+ resetRuntime();
+ const string parent=K+"/manga/queue-apt.888",chapter=parent+"/c1",file=filename(parent,chapter);
+ vector<multidownload::QueueItem> input={multidownload::QueueItem{parent,chapter}};
+ static int calls=0;calls=0;
+ testQueueAttempt03=+[]()->DownloadResult{DownloadResult r;++calls;if(calls==1){r.transient=true;hostCloseAtVblank=1;}else r.cancelled=true;return r;};
+ Network net;runMultiDownload(net,parent,input);
+ testQueueAttempt03=nullptr;
+ fprintf(stderr,"queue_apt_attempts=%d after_close_vblanks=%d stop=%d\n",calls,hostVblankAfterClose,(int)stop);
+ auto q=loadQueueForParent(parent);
+ check(!hostApt&&calls==1&&hostVblankAfterClose==0&&stop&&!downloadTouchCancel&&q.size()==1&&q[0].chapter==chapter&&!exists(file),
+       "OS closure on retry screen prevents second transfer and preserves pending queue");
+ resetRuntime();calls=0;
+ testQueueAttempt03=+[]()->DownloadResult{++calls;DownloadResult r;r.cancelled=true;return r;};
+ hostApt=false;runMultiDownload(net,parent,input);testQueueAttempt03=nullptr;
+ q=loadQueueForParent(parent);
+ check(calls==0&&hostVblankAfterClose==0&&stop&&!downloadTouchCancel&&q.size()==1&&q[0].chapter==chapter,
+       "OS already closed: no transfer, no graphics, pending queue intact");
+ hostApt=true;stop=false;cancel=false;
+ puts("PASS download queue APT close before attempt and during retry screen");
+}
+
+void testQueueRecovery03(){
+ resetRuntime();const string parent="https://mangakatana.com/manga/queue-one.123",other="https://mangakatana.com/manga/queue-other.456";
+ const string bad="M3QUEUE\t1\ntruncated",good="M3QUEUE\t1\n"+parent+"\t"+parent+"/c1\n"+other+"\t"+other+"/c2\n";
+ check(writeSyncedText(path("downqueue"),bad)&&writeSyncedText(path("downqueue.old"),good),"queue recovery fixtures written");
+ string damaged,backup;check(queueRecoveryData03(damaged,backup)&&damaged==bad&&backup==good,"valid backup discovered without mutation");
+ check(writeSyncedText(path("downqueue.corrupt"),"preserve prior damaged copy")&&!recoverQueueBackup03(),"existing forensic copy never overwritten");
+ check(fileMatchesText(path("downqueue"),bad)&&fileMatchesText(path("downqueue.old"),good),"refused recovery preserves both");
+ remove(path("downqueue.corrupt").c_str()); // disposable fixture only
+ check(recoverQueueBackup03(),"explicit recovery completes");
+ check(fileMatchesText(path("downqueue"),good)&&fileMatchesText(path("downqueue.old"),good)&&fileMatchesText(path("downqueue.corrupt"),bad),"valid queue and original preserved");
+ check(loadQueueForParent(parent).size()==1&&loadQueueForParent(other).size()==1,"both series restored");
+ check(replaceQueueForParent(parent,{})&&loadQueueForParent(parent).empty()&&loadQueueForParent(other).size()==1,"only requested series removed after recovery");
+ check(!recoverQueueBackup03(),"healthy queue never replaced by recovery");
+ const string nonsense="M3QUEUE\t1\nhttps://invalid.example/manga/1\thttps://invalid.example/chapter/1\n";
+ check(writeSyncedText(path("downqueue"),nonsense),"semantic-invalid fixture written");bool invalid=false;
+ check(loadQueueForParent(parent,&invalid).empty()&&invalid,"unrecognised provider queue treated as invalid, not silently empty");
+ check(fileMatchesText(path("downqueue"),nonsense),"unrecognised queue preserved");
+}
+
+void testSourceReportPrivacy() {
+ resetRuntime();
+ const string bases[2]={K,P}; Probe23 rows[2];
+ rows[0].tested=true; rows[0].ok=false; rows[0].state="Error TLS";
+ check(sourceHint03(rows,2)==SourceHint03::Clock,"TLS suggests clock rather than assuming wifi");
+ rows[0].state="No disponible";rows[0].curl=CURLE_COULDNT_RESOLVE_HOST;
+ check(sourceHint03(rows,2)==SourceHint03::Network,"DNS suggests network");
+ rows[0].curl=0;rows[0].status=503;rows[0].state="Error HTTP";
+ check(sourceHint03(rows,2)==SourceHint03::Provider,"provider HTTP status suggests alternate source");
+ rows[0].status=0;rows[0].state="Error TLS";rows[0].curl=CURLE_PEER_FAILED_VERIFICATION;
+ check(exportSourceReport03(bases,rows,2),"TLS hint report");
+ check(readFile("sdmc:/3ds/manga3ds/source-diagnostics.txt").find("Suggested check: check-clock-tls")!=string::npos,"TLS hint recorded");
+ rows[0].tested=true; rows[0].ok=false; rows[0].stage="Imagen"; rows[0].state="Lenta"; rows[0].status=200; rows[0].curl=CURLE_OPERATION_TIMEDOUT; rows[0].ms=7000;
+ session.parent="https://private.invalid/manga/Private-Title"; err="PRIVATE_TOKEN";
+ check(exportSourceReport03(bases,rows,2),"source report written and checked");
+ const string r=readFile("sdmc:/3ds/manga3ds/source-diagnostics.txt");
+ check(r.find("Provider: K\nStage: Imagen\nResult: Lenta\nHTTP: 200")!=string::npos,"tested provider health exported");
+ check(r.find("Provider: P\nResult: untested")!=string::npos,"untested provider distinguished");
+ check(r.find("private.invalid")==string::npos && r.find("Private-Title")==string::npos && r.find("PRIVATE_TOKEN")==string::npos && r.find("http://")==string::npos && r.find("https://")==string::npos && r.find("sdmc:")==string::npos,"diagnostic excludes personal activity, URLs and internal paths");
+ // Session report is independent of internet availability and does not run
+ // any provider requests. Exercise real lifecycle marker operations as well.
+ const string marker=path("session-status");
+ remove(marker.c_str());recordSessionStart03(marker);
+ check(string(previousExit03)=="unknown"&&exitMarkerWritten03,"first launch unknown");
+ check(exportSessionReport03(),"first launch local diagnostic");
+ check(readFile(path("session-report.txt")).find("Previous app session: unknown")!=string::npos,"unknown exported");
+ recordSessionStart03(marker);
+ check(string(previousExit03)=="unclean"&&exitMarkerWritten03,"interrupted session detected");
+ check(exportSessionReport03(),"unclean local diagnostic");
+ const string local=readFile(path("session-report.txt"));
+ check(local.find("Previous app session: unclean")!=string::npos&&local.find("does not prove a crash")!=string::npos,"unclean marker not crash attribution");
+ check(local.find("private.invalid")==string::npos&&local.find("Private-Title")==string::npos&&local.find("PRIVATE_TOKEN")==string::npos&&local.find("sdmc:")==string::npos,"session report privacy");
+ check(recordSessionEnd03(marker,true),"normal exit marker written");recordSessionStart03(marker);
+ check(string(previousExit03)=="clean"&&exportSessionReport03(),"clean prior session exported");
+ check(readFile(path("session-report.txt")).find("Previous app session: clean")!=string::npos,"clean report");
+ check(recordSessionEnd03(marker,true,true,false),"system exit marker written");recordSessionStart03(marker);
+ check(string(previousExit03)=="system-exit"&&exportSessionReport03(),"system-requested exit exported");
+ check(readFile(path("session-report.txt")).find("Previous app session: system-exit")!=string::npos,"system exit report");
+ check(recordSessionEnd03(marker,true,false,false),"unclassified return marker written");recordSessionStart03(marker);
+ check(string(previousExit03)=="unclassified-return"&&exportSessionReport03(),"unclassified return exported");
+ check(readFile(path("session-report.txt")).find("Previous app session: unclassified-return")!=string::npos,"unclassified report");
+ check(recordSessionEnd03(marker,false),"startup error marker written");recordSessionStart03(marker);
+ check(string(previousExit03)=="startup-error"&&exportSessionReport03(),"startup error exported");
+ check(writeSyncedText(marker,"corrupt")&&fileMatchesText(marker,"corrupt"),"invalid marker fixture");recordSessionStart03(marker);
+ check(string(previousExit03)=="unknown"&&exportSessionReport03(),"invalid marker is unknown");
+
+}
+
+void testProgressReadGuard15(){
+ resetRuntime();const string path0=progressPath(),backup=path0+".old";
+ const string parent="https://mangakatana.com/manga/fixture-one.111",chapter=parent+"/c1";
+ prog::Record a;a.workKey=workIdentityKey(parent);a.chapterUrl=chapter;a.provider='K';a.file="Online - fixture-one.cbz";a.page=5;a.count=10;a.stamp=2000;a.evidence="fixture";
+ prog::Record b=a;b.workKey="another-work";b.chapterUrl="https://mangakatana.com/manga/fixture-two.222/c1";b.file="Online - fixture-two.cbz";b.page=7;b.stamp=2500;
+ const string primary=prog::Serialize({a,b});a.page=1;a.stamp=1000;const string stale=prog::Serialize({a});
+ check(writeSyncedText(path0,primary)&&writeSyncedText(backup,stale),"primary and stale backup fixtures");
+ auto&available=network_buffer_guard::TestAvailableBytes();available.store(network_buffer_guard::kSpareHeapBytes);
+ sharedProgLoaded=false;sharedProgRetryAt=0;
+ check(!loadSharedProgress()&&!sharedProgLoaded&&sharedProgCache.empty(),"low heap not mistaken for empty/stale database");
+ check(!recordLogical(parent,chapter,6,10,"return"),"shared write refused while unreadable");
+ check(fileMatchesText(path0,primary)&&fileMatchesText(backup,stale),"guard leaves both on-disk databases unchanged");
+ // The independent legacy bookmark remains writable even if shared progress
+ // cannot be loaded; use a distinct page marker, then drain the real writer.
+ pendingKey05="page-guard-fixture";pendingMark05={"Online - fixture-one.cbz","6","10","3000"};
+ pendingLogParent21=parent;pendingLogChapter21=chapter;pendingLogPage21=6;pendingLogCount21=10;
+ deferReturnPersist15();persistDrainReturnMain();
+ check(fileMatchesText(path("page-guard-fixture"),"Online - fixture-one.cbz\n6\n10\n3000\n"),"legacy bookmark persisted while shared unavailable");
+ check(fileMatchesText(path0,primary)&&fileMatchesText(backup,stale),"deferred return never writes stale shared rows");
+ available.store(UINT64_MAX);sharedProgRetryAt=0;
+ check(loadSharedProgress()&&sharedProgLoaded&&sharedProgCache.size()==2,"retry loads authoritative primary");
+ check(recordLogical(parent,chapter,6,10,"return"),"shared update after recovery");
+ vector<prog::Record> rows;vector<string> bad;const string updated=readFile(path0);
+ check(prog::Parse(updated,rows,bad)&&bad.empty()&&rows.size()==2&&fileMatchesText(backup,primary),"new save preserves other record and verified prior primary");
+ // A corrupt primary is not replaced if its exact original cannot be saved.
+ check(writeSyncedText(path0,"corrupt primary"),"corrupt primary fixture");
+ for(int n=1;n<=10;++n)check(writeSyncedText(path0+".corrupt"+(n==1?string():"."+to_string(n)),"older distinct damage"),"occupied corruption slot");
+ sharedProgLoaded=false;sharedProgRetryAt=0;
+ check(!loadSharedProgress()&&!recordLogical(parent,chapter,8,10,"return"),"no overwrite when corrupt preservation fails");
+ check(fileMatchesText(path0,"corrupt primary")&&fileMatchesText(backup,primary),"corrupt primary and backup remain intact");
+ remove((path0+".corrupt.10").c_str());sharedProgRetryAt=0;
+ check(mkdir((path0+".restore.new").c_str(),0700)==0,"blocked restore fixture");
+ check(!loadSharedProgress()&&!sharedProgLoaded&&fileMatchesText(path0,"corrupt primary")&&fileMatchesText(backup,primary),"restore failure leaves good backup and damaged primary");
+ rmdir((path0+".restore.new").c_str());sharedProgRetryAt=0;
+ check(loadSharedProgress()&&sharedProgCache.size()==2&&fileMatchesText(path0+".corrupt.10","corrupt primary")&&fileMatchesText(path0,primary)&&fileMatchesText(backup,primary),"preservation then validated backup restored without rotation");
+ check(recordLogical(parent,chapter,8,10,"return"),"record after verified recovery");
+ // A formerly tiny-looking malformed record could allocate tens of MiB in
+ // temporary field strings. The entire damaged database is preserved.
+ const string malformed="M3PROG\t1\n"+string(512*1024,'\t')+"\n";
+ const string good=readFile(path0);check(writeSyncedText(backup,good)&&writeSyncedText(path0,malformed),"delimiter-heavy damage fixture");
+ for(int n=1;n<=10;++n)remove((path0+".corrupt"+(n==1?string():"."+to_string(n))).c_str());
+ sharedProgLoaded=false;sharedProgRetryAt=0;
+ check(loadSharedProgress()&&sharedProgCache.size()==2&&fileMatchesText(path0+".corrupt",malformed)&&fileMatchesText(path0,good)&&fileMatchesText(backup,good),"bounded parse rejects full abnormal row, preserves original and restores valid backup");
+
+}
+
+void testSharedStampRecovery(){
+ resetRuntime();const string file=progressPath(),old=file+".old";
+ const string parent=K+"/manga/stamp-fixture.777",c1=parent+"/c1",c2=parent+"/c2";
+ prog::Record a;a.workKey=workIdentityKey(parent);a.chapterUrl=c1;a.provider='K';a.file="Online - "+filename(parent,c1);a.page=1;a.count=4;a.stamp=UINT64_MAX;a.evidence="bookmark";
+ prog::Record b=a;b.chapterUrl=c2;b.file="Online - "+filename(parent,c2);b.page=2;b.stamp=2000;
+ prog::Record prior=b;prior.page=1;prior.stamp=1000;
+ const string raw=prog::Serialize({a,b}),backup=prog::Serialize({prior});
+ check(writeSyncedText(file,raw)&&writeSyncedText(old,backup),"future-stamp damage with valid older backup");
+ sharedProgLoaded=false;sharedProgRetryAt=0;sharedProgClock=UINT64_MAX;
+ check(loadSharedProgress(),"partially damaged stamp recovered");
+ auto first=lookupShared(parent,c1);prog::Record latest;
+ check(first.found&&first.rec.page==1&&first.rec.stamp==0&&latestSharedForWork(parent,latest)&&latest.chapterUrl==c2&&latest.stamp==2000,"impossible stamp preserves page but cannot outrank dated progress");
+ check(fileMatchesText(file,prog::Serialize(sharedProgCache))&&fileMatchesText(file+".corrupt",raw)&&fileMatchesText(old,backup),"normalized exact primary with original preserved and old backup untouched");
+ check(recordLogical(parent,c1,3,4,"return"),"new progress after suspect stamp");
+ auto next=lookupShared(parent,c1);check(next.found&&next.rec.page==3&&next.rec.stamp>2000&&next.rec.stamp<=prog::kMaxProgressStamp,"monotonic clock stays sane");
+ sharedProgClock=UINT64_MAX;check(progressNow()<=prog::kMaxProgressStamp,"poisoned RAM clock cannot wrap");
+ sharedProgClock=prog::kMaxProgressStamp;check(progressNow()==prog::kMaxProgressStamp,"saturation never wraps");
+ sharedProgClock=0;
+ // Partial damage must fail closed if no safe preservation slot exists.
+ for(int i=1;i<=10;++i)check(writeSyncedText(file+".corrupt"+(i==1?string():"."+to_string(i)),"occupied "+to_string(i)),"occupied corrupt slot");
+ check(writeSyncedText(file,raw)&&writeSyncedText(old,backup),"restore suspect fixture");
+ sharedProgLoaded=false;sharedProgRetryAt=0;
+ check(!loadSharedProgress()&&!sharedProgLoaded&&fileMatchesText(file,raw)&&fileMatchesText(old,backup),"unpreservable partial damage blocks writes");
+ remove((file+".corrupt.10").c_str());sharedProgRetryAt=0;
+ check(mkdir((file+".restore.new").c_str(),0700)==0&&writeSyncedText(file+".restore.new/blocked","x"),"block normalization temp");
+ check(!loadSharedProgress()&&fileMatchesText(file,raw)&&fileMatchesText(old,backup)&&fileMatchesText(file+".corrupt.10",raw),"failed normalization leaves original and valid backup");
+ check(remove((file+".restore.new/blocked").c_str())==0&&rmdir((file+".restore.new").c_str())==0,"restore writable temp");
+ sharedProgRetryAt=0;check(loadSharedProgress()&&fileMatchesText(old,backup),"normalize after SD recovery");
+ // A header with no valid rows is not proof of empty progress.
+ const string allBad="M3PROG\t1\nbroken row\n";
+ check(writeSyncedText(file,allBad)&&writeSyncedText(old,backup),"fully invalid row fixture");
+ remove((file+".corrupt.9").c_str());sharedProgLoaded=false;sharedProgRetryAt=0;
+ check(loadSharedProgress()&&fileMatchesText(file,backup)&&fileMatchesText(old,backup)&&fileMatchesText(file+".corrupt.9",allBad),"fully malformed primary recovers valid backup, preserving damage");
+}
+void testProgressConflictWrite(){
+ resetRuntime();
+ const string parent=K+"/manga/conflict-fixture.777",c1=parent+"/c1";
+ prog::Record a;a.workKey=logicalWorkKey(parent);a.chapterUrl=c1;a.provider='K';
+ a.file="Online - "+filename(parent,c1);a.page=1;a.count=4;a.stamp=2000;a.evidence="return";
+ auto b=a;b.page=2;
+ const string raw=prog::Serialize({a,b});const string file=progressPath();
+ check(writeSyncedText(file,raw),"equal stamp fixture");sharedProgLoaded=false;sharedProgRetryAt=0;
+ check(loadSharedProgress()&&lookupShared(parent,c1).ambiguous,"initial progress conflict recognized");
+ // The first row already matches the new read. It used to skip this save,
+ // leaving the ambiguity forever even after explicit new reading evidence.
+ check(recordLogical(parent,c1,1,4,"return"),"fresh read resolves old conflict");
+ auto sh=lookupShared(parent,c1);
+ check(sh.found&&!sh.ambiguous&&sh.rec.page==1&&sh.rec.stamp>2000,"explicit new read becomes the unique newest record");
+ check(fileMatchesText(file+".old",raw),"old conflicting rows preserved in backup");
+ const string stable=readFile(file);
+ check(recordLogical(parent,c1,1,4,"return")&&fileMatchesText(file,stable),"unchanged current progress skips write");
+ // Reversed ordering and same-provider number-equivalent distinct URL.
+ const string ca=parent+"/c01";
+ auto alias=a;alias.chapterUrl=ca;alias.page=3;alias.file="Online - "+filename(parent,ca);alias.stamp=sh.rec.stamp+10;
+ auto first=sh.rec;first.stamp=sh.rec.stamp;
+ const string raw2=prog::Serialize({alias,first});
+ check(writeSyncedText(file,raw2),"alias history fixture");sharedProgLoaded=false;sharedProgRetryAt=0;
+ check(loadSharedProgress()&&recordLogical(parent,c1,0,4,"return"),"explicit exact chapter update");
+ const auto exact=lookupShared(parent,c1);
+ check(exact.found&&exact.rec.chapterUrl==c1&&exact.rec.page==0&&exact.rec.stamp>alias.stamp,"new exact URL wins");
+ bool kept=false;for(const auto&r:sharedProgCache)if(r.chapterUrl==ca&&r.page==3&&r.stamp==alias.stamp)kept=true;
+ check(kept&&fileMatchesText(file+".old",raw2),"distinct alias preserved and backup exact");
+}
+
+void testProgressChapterTie(){
+ resetRuntime();
+ const string parent=K+"/manga/chapter-tie.888",c1=parent+"/c1",c2=parent+"/c2",c3=parent+"/c3";
+ const List chapters={c1,c2,c3};
+ auto record=[&](const string&c,unsigned long long stamp){
+  prog::Record r;r.workKey=logicalWorkKey(parent);r.chapterUrl=c;r.provider=providerOf(c);
+  r.file="Online - fixture.cbz";r.page=1;r.count=4;r.stamp=stamp;r.evidence="bookmark";return r;
+ };
+ const auto a=record(c1,2000),b=record(c2,2000),older=record(c3,1000);
+ sharedProgLoaded=true;sharedProgCache={a,b,older};
+ prog::Record latest;bool conflict=false;
+ check(!latestSharedForWork(parent,latest,&conflict)&&conflict&&logicalChapterIndex(parent,chapters)==-1,"equal stamp distinct available chapters reject automatic choice");
+ std::reverse(sharedProgCache.begin(),sharedProgCache.end());
+ check(!latestSharedForWork(parent,latest,&conflict)&&conflict&&logicalChapterIndex(parent,chapters)==-1,"tie independent of row order");
+ auto alias=record(P+"/chapters/1-2/fixture-chapter-1",2000);
+ sharedProgCache={a,alias,older};
+ check(!latestSharedForWork(parent,latest,&conflict)&&conflict&&logicalChapterIndex(parent,chapters)==0,"two providers map the same chapter without a direct-history shortcut");
+ auto unavailable=record(parent+"/c99",2000);
+ sharedProgCache={a,unavailable,older};
+ check(logicalChapterIndex(parent,chapters)==-1,"newest tie partly unavailable cannot choose blindly");
+ sharedProgCache={unavailable,older};
+ check(logicalChapterIndex(parent,chapters)==2,"uniquely unavailable latest can fall back to older available chapter");
+ auto newer=b;newer.stamp=3000;
+ sharedProgCache={a,b,older,newer};
+ check(latestSharedForWork(parent,latest,&conflict)&&!conflict&&latest.chapterUrl==c2&&logicalChapterIndex(parent,chapters)==1,"unique latest wins despite older conflict");
+}
+
+void testResumeMarkerGuard(){
+ resetRuntime();
+ const string parent=K+"/manga/resume-guard.765",c1=parent+"/c1",c2=parent+"/c2";
+ const string key="resume"+idof(parent),file=path(key),old=file+".old";
+ const List legacy={parent,"legacy-name.cbz"},good={parent,filename(parent,c2),c2},next={parent,filename(parent,c1),c1};
+ const string goodRaw=serializeList15(good),legacyRaw=serializeList15(legacy);
+ check(writeSyncedText(file,legacyRaw)&&load(key)==legacy,"legacy two-line resume remains valid");memo04.erase(key);
+ const string badRaw=parent+"\nwrong.cbz\nhttps://mangakatana.com/manga/wrong.99/c1\n";
+ check(writeSyncedText(file,badRaw)&&writeSyncedText(old,goodRaw),"wrong series chapter corrupt fixture");
+ check(load(key)==good&&fileMatchesText(file,goodRaw)&&fileMatchesText(old,goodRaw)&&fileMatchesText(file+".corrupt",badRaw),"validated resume backup recovered and exact corruption preserved");
+ check(save(key,next)&&load(key)==next&&fileMatchesText(old,goodRaw),"new durable resume preserves validated backup");
+ for(const auto&bad:List{parent+"\n../../bad.cbz\n"+c1+"\n",parent+"\nwrong.cbz\n"+c1+"\nextra\n",parent+"\nwrong.cbz\n"+c1+"\n\n",string("junk\n")+legacyRaw}){
+  List rows;check(!parseResumeText15(bad,key,rows),"strict malformed resume rejected");
+ }
+ check(!save(key,{parent,"../bad.cbz",c1}),"malformed write refused");
+ check(writeSyncedText(file,string(8192,'x')),"oversized fixture");memo04.erase(key);
+ check(load(key).empty()&&!save(key,next)&&fileMatchesText(file,string(8192,'x'))&&fileMatchesText(old,goodRaw),"oversized primary not read or overwritten");
+ check(writeSyncedText(file,badRaw),"restore corrupt fixture");memo04.erase(key);
+ // Existing .corrupt holds identical bad bytes, choose a new distinct bad record.
+ const string bad2=parent+"\nwrong.cbz\n";
+ // A two-line legacy record is valid; use explicitly malformed third row.
+ const string damage=bad2+"not-a-chapter\n";
+ check(writeSyncedText(file,damage),"new distinct corrupt record");
+ for(int n=1;n<=10;++n)check(writeSyncedText(file+".corrupt"+(n==1?string():"."+to_string(n)),"older damage"),"occupied preservation slot");
+ check(load(key)==good&&!save(key,next)&&fileMatchesText(file,damage)&&fileMatchesText(old,goodRaw),"read-only valid backup and write refused when preservation blocked");
+ check(remove((file+".corrupt.10").c_str())==0,"free slot");
+ check(load(key)==good&&fileMatchesText(file,goodRaw)&&fileMatchesText(old,goodRaw)&&fileMatchesText(file+".corrupt.10",damage),"verified recovery after SD availability");
+ const vector<pair<string,string>> providers={
+  {K+"/manga/fixture.321",K+"/manga/fixture.321/c1"},
+  {P+"/manga/123/fixture",P+"/chapters/123-10010000/fixture-chapter-1"},
+  {L+"/manga/ABCDEF/fixture",L+"/leer/ABCDEF/fixture/1"},
+  {I+"/ver/manga/fixture/5cc13fca-2e10-41e7-bbca-d70353d6a55a",I+"/ver/manga/fixture/5cc13fca-2e10-41e7-bbca-d70353d6a55a/1cc13fca-2e10-41e7-bbca-d70353d6a55a"},
+  {RSITE+"/titles/fixture",RSITE+"/manga/fixture/1-101"},
+  {MSITE+"/manga/fixture",MSITE+"/manga/fixture/1-1"}};
+ for(const auto&v:providers){
+  const string k="resume"+idof(v.first);const List rows={v.first,filename(v.first,v.second),v.second};
+  check(save(k,rows),"six provider resume write");memo04.erase(k);
+  check(load(k)==rows,"six provider resume read exact");
+ }
+}
+void testRefMarkerGuard(){
+ resetRuntime();
+ const string parent=K+"/manga/ref-guard.765",c1=parent+"/c1",c2=parent+"/c2",wrong=K+"/manga/wrong.99";
+ const string book=filename(parent,c2),key="ref"+idof(book),file=path(key),old=file+".old";
+ const List legacy={parent},good={parent,c2},next={parent,c1};
+ const string goodRaw=serializeList15(good),legacyRaw=serializeList15(legacy);
+ check(writeSyncedText(file,legacyRaw)&&load(key)==legacy,"legacy parent-only reference remains valid");
+ const string badRaw=wrong+"\n"+c2+"\n";
+ check(writeSyncedText(file,badRaw)&&writeSyncedText(old,goodRaw),"misassociated chapter corrupt reference fixture");
+ bool primary=false;
+ check(load(key,&primary)==good&&primary&&fileMatchesText(file,goodRaw)&&fileMatchesText(old,goodRaw)&&fileMatchesText(file+".corrupt",badRaw),"validated ref backup restored and corruption preserved");
+ owners.clear();check(owner(book)==parent,"recovered owner used for local file");
+ check(save(key,next)&&load(key)==next&&fileMatchesText(old,goodRaw),"new durable ref retains validated backup");
+ check(!save(key,{wrong,wrong+"/c1"})&&fileMatchesText(file,serializeList15(next))&&fileMatchesText(old,goodRaw),"different valid owner not overwritten");
+ libraryReady=true;libraryUnified.works.clear();
+ check(mig::AttachDownload(libraryUnified,book,parent,c1),"library current ref fixture");
+ const string libBefore=uid::SerializeLibrary(libraryUnified);
+ remember(book,wrong,wrong+"/c1");
+ check(owner(book)==parent&&uid::SerializeLibrary(libraryUnified)==libBefore&&fileMatchesText(file,serializeList15(next)),"failed collision write cannot change owner or unified library");
+ check(!save(key,{parent,wrong+"/c1"}),"mismatched chapter write refused");
+ for(const auto&bad:List{string("local.cbz\n")+parent+"\n",parent+"\n"+c1+"\nextra\n",parent+"\n"+c1+"\n\n"}){
+  List rows;check(!parseRefText15(bad,rows),"strict malformed ref rejected");
+ }
+ check(writeSyncedText(file,string(8192,'x')),"oversized ref fixture");
+ check(load(key).empty()&&!save(key,next)&&fileMatchesText(file,string(8192,'x'))&&fileMatchesText(old,goodRaw),"oversized primary not read or overwritten");
+ const string damage=parent+"\nwrong\n";check(writeSyncedText(file,damage),"new distinct corrupt ref");
+ for(int n=1;n<=10;++n)check(writeSyncedText(file+".corrupt"+(n==1?string():"."+to_string(n)),"older damage"),"occupied preservation slot");
+ primary=false;check(load(key,&primary)==good&&!primary&&!save(key,next)&&fileMatchesText(file,damage)&&fileMatchesText(old,goodRaw),"read-only valid backup and write refused when preservation blocked");
+ check(remove((file+".corrupt.10").c_str())==0,"free slot");
+ primary=false;check(load(key,&primary)==good&&primary&&fileMatchesText(file,goodRaw)&&fileMatchesText(old,goodRaw)&&fileMatchesText(file+".corrupt.10",damage),"verified restore after preservation unblocked");
+ const vector<pair<string,string>> providers={
+  {K+"/manga/fixture.321",K+"/manga/fixture.321/c1"},
+  {P+"/manga/123/fixture",P+"/chapters/123-10010000/fixture-chapter-1"},
+  {L+"/manga/ABCDEF/fixture",L+"/leer/ABCDEF/fixture/1"},
+  {I+"/ver/manga/fixture/5cc13fca-2e10-41e7-bbca-d70353d6a55a",I+"/ver/manga/fixture/5cc13fca-2e10-41e7-bbca-d70353d6a55a/1cc13fca-2e10-41e7-bbca-d70353d6a55a"},
+  {RSITE+"/titles/fixture",RSITE+"/manga/fixture/1-101"},
+  {MSITE+"/manga/fixture",MSITE+"/manga/fixture/1-1"}};
+ for(const auto&v:providers){
+  const string k="ref"+idof(filename(v.first,v.second));const List rows={v.first,v.second};
+  check(save(k,rows)&&load(k)==rows,"six provider exact ref write/read");
+ }
+}
+void testDownloadIdentityRepair(){
+ resetRuntime();
+ const string parent=K+"/manga/canonical-fixture.765",c1=parent+"/c1",c2=parent+"/c2",wrong=K+"/manga/wrong.99";
+ const string book=filename(parent,c2),key="ref"+idof(book),ref=path(key),libPath=path("libraryV2");
+ auto make=[&](const string&id,const string&url,const string&chapter){
+  uid::Work w;w.id=id;w.lang=Lang::En;w.canonicalTitle=id;w.normKey=id;uid::Ref r;r.url=url;r.provider='K';r.slug=id;w.refs.push_back(r);w.history={url};w.favorites={url};w.downloads={book};w.downloadUrls={chapter};return w;
+ };
+ uid::Library initial;initial.works["W-right"]=make("W-right",parent,c1);initial.works["W-wrong"]=make("W-wrong",wrong,wrong+"/c99");
+ auto expected=initial;expected.works["W-right"].downloadUrls={c2};expected.works["W-wrong"].downloads.clear();expected.works["W-wrong"].downloadUrls.clear();
+ const string raw=uid::SerializeLibrary(initial),fixed=uid::SerializeLibrary(expected);
+ check(writeSyncedText(paths::GetBookDir()+"/"+book,"local CBZ fixture")&&writeSyncedText(libPath,raw),"canonical file and duplicate library fixture");
+ const string good=serializeList15({parent,c2}),bad=serializeList15({wrong,c2});
+ check(writeSyncedText(ref,bad)&&writeSyncedText(ref+".old",good),"damaged ref has validated canonical backup");
+ libraryReady=false;libraryUnified=uid::Library();owners.clear();memo04.clear();unifiedAlternates.clear();
+ initUnifiedLibrary();
+ check(libraryReady&&uid::SerializeLibrary(libraryUnified)==fixed&&fileMatchesText(libPath,fixed)&&fileMatchesText(libPath+".old",raw),"actual startup repairs only verified D identity and exact prior backup");
+ check(fileMatchesText(ref,good)&&fileMatchesText(ref+".old",good)&&fileMatchesText(ref+".corrupt",bad),"canonical proof recovered and original ref preserved");
+ check(fileMatchesText(paths::GetBookDir()+"/"+book,"local CBZ fixture"),"actual local file unchanged");
+ check(writeSyncedText(libPath,raw)&&writeSyncedText(ref,bad),"reset stale library and damaged ref");
+ for(int n=1;n<=10;++n)check(writeSyncedText(ref+".corrupt"+(n==1?string():"."+to_string(n)),"older damage"),"occupied slots");
+ libraryReady=false;libraryUnified=uid::Library();owners.clear();memo04.clear();
+ initUnifiedLibrary();
+ check(libraryReady&&uid::SerializeLibrary(libraryUnified)==raw&&fileMatchesText(libPath,raw)&&fileMatchesText(ref,bad)&&fileMatchesText(ref+".old",good),"read-only ref backup cannot remove or change persisted download association");
+ check(remove((ref+".corrupt.10").c_str())==0,"free safe preservation slot");
+ libraryReady=false;libraryUnified=uid::Library();owners.clear();memo04.clear();
+ initUnifiedLibrary();
+ check(libraryReady&&uid::SerializeLibrary(libraryUnified)==fixed&&fileMatchesText(libPath,fixed)&&fileMatchesText(libPath+".old",raw),"next startup safely corrects after primary recovery");
+}
+void testLegacyListGuard(){
+ resetRuntime();
+ const string file=path("saved"),backup=file+".old";
+ List large;for(int i=1;i<=1205;++i)large.push_back(K+"/manga/favorite-"+to_string(i)+"."+to_string(i));
+ const string raw=serializeList15(large);
+ check(writeSyncedText(file,raw),"large favorites fixture");
+ bool complete=false;check(load("saved",&complete)==large&&complete,"all 1205 entries read without truncation");
+ auto more=large;more.push_back(K+"/manga/extra.777");
+ check(save("saved",more)&&fileMatchesText(file,serializeList15(more))&&fileMatchesText(backup,raw),"adding favorite preserves entire tail and exact backup");
+ const List current={large[1],large[2]},old={large[0],large[1]};
+ const string malformed=current[0]+"\nhttps://invalid.invalid/not-a-series\n"+current[1]+"\n",oldRaw=serializeList15(old);
+ check(writeSyncedText(file,malformed)&&writeSyncedText(backup,oldRaw),"partial corrupt favorites fixture");memo04.erase("saved");
+ complete=false;check(load("saved",&complete)==current&&complete&&fileMatchesText(file,serializeList15(current))&&fileMatchesText(backup,oldRaw)&&fileMatchesText(file+".corrupt",malformed),"salvage current valid rows exactly, preserve raw and old backup");
+ memo04.erase("saved");const string damage="https://invalid.invalid/no\n";
+ check(writeSyncedText(file,damage)&&writeSyncedText(backup,oldRaw),"fully corrupt primary with valid backup");
+ for(int n=1;n<=10;++n)check(writeSyncedText(file+".corrupt"+(n==1?string():"."+to_string(n)),"older damage"),"occupied slots");
+ complete=false;check(load("saved",&complete)==old&&!complete&&!save("saved",more)&&fileMatchesText(file,damage)&&fileMatchesText(backup,oldRaw),"blocked corruption preservation read-only backup and refused write");
+ check(remove((file+".corrupt.10").c_str())==0,"free safe preservation slot");memo04.erase("saved");
+ complete=false;check(load("saved",&complete)==old&&complete&&fileMatchesText(file,oldRaw)&&fileMatchesText(backup,oldRaw)&&fileMatchesText(file+".corrupt.10",damage),"valid backup restored after preservation unblocked");
+ memo04.erase("saved");check(writeSyncedText(file,""),"valid empty favorites primary");
+ complete=false;check(load("saved",&complete).empty()&&complete&&fileMatchesText(file,"")&&fileMatchesText(backup,oldRaw),"empty valid list does not resurrect older favorites");
+ check(save("saved",{large[0]})&&fileMatchesText(backup,""),"new favorite after empty list retains exact empty backup");
+ memo04.erase("saved");check(writeSyncedText(file,damage)&&remove((file+".corrupt.9").c_str())==0,"corruption following intentional clear");
+ complete=false;check(load("saved",&complete).empty()&&complete&&fileMatchesText(file,"")&&fileMatchesText(backup,""),"empty backup recovery never resurrects deleted favorites");
+ memo04.erase("saved");check(writeSyncedText(file,raw),"restore primary before low-heap case");
+ auto&available=network_buffer_guard::TestAvailableBytes();available.store(network_buffer_guard::kSpareHeapBytes);
+ complete=false;check(load("saved",&complete).empty()&&!complete&&!save("saved",more)&&fileMatchesText(file,raw),"low heap never permits partial overwrite");
+ available.store(UINT64_MAX);memo04.erase("saved");
+ string tooMany;for(size_t n=0;n<kLegacyListRows15+1;++n)tooMany+=large[n%large.size()]+"\n";
+ check(writeSyncedText(file,tooMany),"over-cap favorites fixture");
+ complete=false;check(load("saved",&complete).empty()&&!complete&&!save("saved",more)&&fileMatchesText(file,tooMany),"over-cap list not truncated or overwritten");
+ // Guarded list was consulted even when unreadable/oversized. The old
+ // migration fallback must not bypass that guard and adopt partial input.
+ uid::Library seed;uid::Work w;w.id="W-keep";w.lang=Lang::En;w.normKey="keep";w.canonicalTitle="Keep";
+ uid::Ref r;r.url=K+"/manga/keep.987";r.provider='K';r.slug="keep";w.refs.push_back(r);seed.works[w.id]=w;
+ const string before=uid::SerializeLibrary(seed);check(writeSyncedText(path("libraryV2"),before),"existing library remains authoritative");
+ libraryReady=false;libraryUnified=uid::Library();owners.clear();memo04.clear();unifiedAlternates.clear();
+ initUnifiedLibrary();
+ check(libraryReady&&uid::SerializeLibrary(libraryUnified)==before&&fileMatchesText(path("libraryV2"),before)&&fileMatchesText(file,tooMany),"migration cannot reread oversized list behind guarded loader");
+ const List legacyHistory={"LocalFixture.cbz",large[0]};
+ check(save("history",legacyHistory),"safe local legacy filename history");memo04.erase("history");check(load("history")==legacyHistory,"history exact local and series");
+}
+#include "refscan_before.inc"
+void testChapterCatalogCacheGuard(){
+ resetRuntime();
+ const string parent=K+"/manga/chapter-catalog.999",key="index15"+idof(parent),file=path(key);
+ List expected{parent};for(int i=1;i<=4000;++i)expected.push_back(parent+"/c"+to_string(i));
+ auto writeRaw=[&](const string&f,const string&raw){std::ofstream out(f,std::ios::binary|std::ios::trunc);out.write(raw.data(),raw.size());out.close();check(bool(out),"write catalog fixture");};
+ const string valid=serializeList15(expected);
+ writeRaw(file,valid);
+ bool complete=false;auto index=load(key,&complete);
+ std::fprintf(stderr,"chapter_catalog_size=%zu complete=%d\n",index.size(),(int)complete);
+ check(index==expected&&complete,"all 4000 cached chapters with exact order");
+ // A local downloaded chapter near the tail must bind the full cached
+ // navigation grid, rather than fall back to a network lookup.
+ const int last=3901;const string target=filename(parent,expected[last]);
+ check(save("ref"+idof(target),{parent,expected[last]}),"exact local ref");
+ bind15(target);
+ check(passage15().enabled&&legacyParent15.empty()&&session.parent==parent&&session.pos==last-1&&
+       session.chapters.size()==4000&&session.chapters.back()==expected.back(),"late local chapter restores full grid");
+ resetRuntime();
+ session.parent=parent;session.chapters={expected[last]};session.pos=0;session.single=true;session.returnHome=true;
+ manga_reader::options().returning=100;
+ restoreResumeGrid("");
+ check(!session.single&&!session.returnHome&&session.pos==last-1&&session.chapters.size()==4000&&
+       session.chapters.back()==expected.back(),"late resume restores full grid without network");
+ manga_reader::options().returning=0;resetRuntime();
+ auto readBad=[&](const string&raw){writeRaw(file,raw);complete=true;check(load(key,&complete).empty()&&!complete,"reject damaged catalog");check(readFile(file)==raw,"reconstructible bad cache untouched");};
+ readBad(valid.substr(0,valid.size()-1));
+ readBad(valid+"https://mangakatana.com/manga/chapter-catalog.999/c4001\n");
+ readBad(parent+"\n"+string(700,'a')+"\n"+expected[1]+"\n");
+ readBad(parent+"\ninvalid\n"+expected[1]+"\n");
+ readBad(K+"/manga/other.123\n"+expected[1]+"\n");
+ string embedded=parent+"\n"+expected[1];embedded.push_back('\0');embedded+="abc\n";
+ readBad(embedded);
+ writeRaw(file,valid);network_buffer_guard::TestAvailableBytes().store(1024);
+ complete=true;check(load(key,&complete).empty()&&!complete,"low-heap cache declined");
+ network_buffer_guard::TestAvailableBytes().store(std::numeric_limits<uint64_t>::max());
+ check(load(key,&complete)==expected&&complete,"cache retry succeeds after heap recovery");
+ writeRaw(file+".old",valid);check(remove(file.c_str())==0,"missing primary fixture");
+ complete=true;check(load(key,&complete)==expected&&!complete,"missing primary uses full valid backup");
+ puts("PASS catalog 4000 entries, late local binding, six corrupt records, low-heap retry and missing-primary backup");
+}
+
+void testStartupRefReadBudget(){
+ resetRuntime();List history;
+ const size_t count=600;const string missing="Deleted history.cbz",missingUrl=K+"/manga/deleted.999";
+ for(size_t i=1;i<=count;++i){
+  const string u=K+"/manga/refscan-"+to_string(i)+"."+to_string(i),c=u+"/c2",f=filename(u,c),key="ref"+idof(f);
+  check(writeSyncedText(paths::GetBookDir()+"/"+f,"CBZ fixture"),"local file fixture");
+  if(i==1){
+   check(writeSyncedText(path(key),"invalid ref\n")&&writeSyncedText(path(key)+".old",serializeList15({u,c})),"corrupt primary with valid backup");
+  }else check(writeSyncedText(path(key),serializeList15({u,c})),"valid ref");
+  if(i<=100)history.push_back(f);
+ }
+ history.push_back(missing);
+ check(writeSyncedText(path("ref"+idof(missing)),serializeList15({missingUrl}))&&writeSyncedText(path("history"),serializeList15(history)),"missing-file history ref");
+ libraryReady=false;libraryUnified=uid::Library();owners.clear();memo04.clear();unifiedAlternates.clear();
+ testPrimaryRefReads15=0;initUnifiedLibrary();
+ check(libraryReady&&libraryReport.downloads==(int)count&&libraryReport.history==101,"all 600 downloads and 101 history references retained");
+ check(testPrimaryRefReads15==602,"each local ref once; missing history ref still recovered in both required phases");
+ for(size_t i=1;i<=count;++i){
+  const string u=K+"/manga/refscan-"+to_string(i)+"."+to_string(i),c=u+"/c2",f=filename(u,c);
+  bool found=false;for(const auto&kv:libraryUnified.works)for(const auto&r:kv.second.refs)if(r.url==u)
+   for(size_t j=0;j<kv.second.downloads.size();++j)if(kv.second.downloads[j]==f&&kv.second.downloadUrls[j]==c)found=true;
+  check(found,"exact ref owner and chapter");
+ }
+ const string canonical=K+"/manga/refscan-1.1",ref=path("ref"+idof(filename(canonical,canonical+"/c2")));
+ check(fileMatchesText(ref,serializeList15({canonical,canonical+"/c2"}))&&fileMatchesText(ref+".old",serializeList15({canonical,canonical+"/c2"}))&&fileMatchesText(ref+".corrupt","invalid ref\n"),"recovered primary exact");
+ const string fixed=uid::SerializeLibrary(libraryUnified);const size_t now=testPrimaryRefReads15;
+ check(writeSyncedText(ref,"invalid ref\n"),"restore same primary corruption");
+ // Previous production scanner, instrumented by the same guarded reader;
+ // restore input and fresh process state, then compare actual read attempts.
+ libraryReady=false;libraryUnified=uid::Library();owners.clear();memo04.clear();unifiedAlternates.clear();
+ testPrimaryRefReads15=0;initUnifiedLibraryBeforeRefscan();
+ check(libraryReady&&uid::SerializeLibrary(libraryUnified)==fixed,"old scanner identical data");
+ check(testPrimaryRefReads15>now,"previous scanner actually reread local refs");
+ printf("REFSCAN baseline=%zu current=%zu\n",testPrimaryRefReads15,now);
+}
+void testPageMarkerGuard(){
+ resetRuntime();
+ const string f="marker-guard.cbz",key="page"+idof(f),file=path(key),old=file+".old";
+ const string legacy=f+"\n1\n4\n",good=f+"\n2\n4\n123456\n";
+ auto resetMemo=[&](){memo04.erase(key);};
+ check(writeSyncedText(file,legacy),"legacy marker");
+ resetMemo();check(readProgress(f).page==1&&readProgress(f).count==4,"legacy strict marker accepted");
+ const string malformed=f+"\nNaN\n4\n-1\n";
+ check(writeSyncedText(file,malformed)&&writeSyncedText(old,good),"malformed primary and valid backup");
+ resetMemo();check(readProgress(f).page==2&&pageFileStamp(f)==123456,"valid backup recovered, invalid number and negative stamp rejected");
+ check(fileMatchesText(file,good)&&fileMatchesText(old,good)&&fileMatchesText(file+".corrupt",malformed),"corrupt primary preserved and good backup not rotated");
+ check(save(key,{f,"3","4","123457"})&&readProgress(f).page==3&&fileMatchesText(old,good),"next durable page update preserves validated prior backup");
+ for(const auto&bad:List{f+"\n0x1\n4\n",f+"\n2junk\n4\n",f+"\n2\n4\n18446744073709551615\n",f+"\n2\n4\n-1\n",f+"\n2\n4\n5\nextra\n"}){
+  List rows;check(!parsePageText15(bad,key,rows),"strict malformed marker rejected");
+ }
+ check(writeSyncedText(file,string(8192,'x')),"oversized marker fixture");
+ resetMemo();check(readProgress(f).page<0&&!save(key,{f,"0","4","123458"})&&fileMatchesText(file,string(8192,'x'))&&fileMatchesText(old,good),"oversized primary not read or overwritten, backup retained");
+ check(writeSyncedText(file,malformed),"corrupt primary fixture again");
+ for(int n=1;n<=10;++n)check(writeSyncedText(file+".corrupt"+(n==1?string():"."+to_string(n)),"older-corruption"),"fill preservation slots");
+ resetMemo();check(readProgress(f).page==2&&!save(key,{f,"0","4","123458"})&&fileMatchesText(file,malformed)&&fileMatchesText(old,good),"read-only validated backup when preservation blocked");
+ remove((file+".corrupt.10").c_str());resetMemo();
+ check(readProgress(f).page==2&&fileMatchesText(file,good)&&fileMatchesText(file+".corrupt.10",malformed),"recovery after preservation becomes possible");
+ // Deferred executor uses the same strict write and backup protection.
+ const string malformed2=f+"\n0junk\n4\n123456\n";
+ check(writeSyncedText(file,malformed2),"new corrupt primary");
+ remove((file+".corrupt.9").c_str());resetMemo();
+ manga_persist::Job j;j.hasBookmark=true;j.bookmark.path=file;j.bookmark.text=f+"\n1\n4\n123459\n";
+ const auto n=persistWriter15().submitReturn(std::move(j));std::vector<manga_persist::Result> results;persistWriter15().drainReturn(results);
+ check(results.size()==1&&results[0].id==n&&results[0].ok0&&fileMatchesText(old,good)&&fileMatchesText(file+".corrupt.9",malformed2),"worker preserves corrupt primary and exact backup");
+ resetMemo();check(readProgress(f).page==1,"worker marker read exact");
+}
+void testShutdownDisplayedProgress(){
+ resetRuntime();const string parent=K+"/manga/shutdown-fixture.555",c1=parent+"/c1",c2=parent+"/c2";
+ session.parent=parent;session.chapters={c1,c2};session.pos=0;
+ const string first=filename(parent,c1),second="Online - "+filename(parent,c2);
+ check(save("page"+idof(first),{first,"0","4","123"}),"seed local marker");
+ auto& opt=manga_reader::options();opt.returning=100;
+ auto& p=shown12();p.file=first;p.shown(first.c_str(),1,4,true);p.shown(first.c_str(),3,4,false);
+ MangaStop15();
+ check(readProgress(first).page==1&&lookupShared(parent,c1).rec.page==1&&!opt.saveMark,"direct shutdown persists valid page without waiting for menu paint");
+ p=Progress12();p.file=first;p.shown(first.c_str(),2,4,false);
+ MangaStop15();check(readProgress(first).page==1,"shutdown without valid display preserves prior marker");
+
+ // A valid newly opened online chapter may have rendered before the first
+ // MangaTick. Commit its resume mapping during the final controlled shutdown.
+ session.pos=1;passage15().from=-1;
+ check(save("resume"+idof(parent),{parent,filename(parent,c1),c1}),"seed previous online resume");
+ staged21={parent,filename(parent,c2),c2};
+ p=Progress12();p.file=second;p.shown(second.c_str(),2,4,true);
+ MangaStop15();check(readProgress(second).page==2&&lookupShared(parent,c2).rec.page==2
+     &&load("resume"+idof(parent))[2]==c2&&staged21.empty(),"shutdown commits valid newly presented online chapter");
+
+ // Menu return created a pending callback but OS close occurred before
+ // paint. Save the bookmark while leaving the UI-specific callback unused.
+ p=Progress12();p.file=second;p.shown(second.c_str(),3,4,true);
+ persistDisplayed15(p,false);check(opt.saveMark&&pendingKey05=="page"+idof(second),"deferred menu mark waiting");
+ p=Progress12();opt.afterPaint=[](){std::abort();};
+ MangaStop15();check(!opt.saveMark&&!opt.afterPaint&&pendingKey05.empty()&&readProgress(second).page==3
+     &&lookupShared(parent,c2).rec.page==3,"unpainted return is drained at shutdown without UI callback");
+
+ // A real failed write cannot replace the last valid SD data or report clean
+ // logical progress. If SD access is restored, the retained revision retries.
+ const string before=readFile(progressPath()),tmp=progressPath()+".new";
+ check(mkdir(tmp.c_str(),0700)==0&&writeSyncedText(tmp+"/blocked","x"),"block progress storage");
+ p=Progress12();p.file=second;p.shown(second.c_str(),0,4,true);
+ const auto draws=display_calls;
+ MangaStop15();
+ check(readProgress(second).page==0&&fileMatchesText(progressPath(),before)&&sharedProgDirty15()
+       &&display_calls==draws,"shutdown failure preserves prior logical data and local mark without prompting");
+ check(remove((tmp+"/blocked").c_str())==0&&rmdir(tmp.c_str())==0,"restore SD access");
+ MangaStop15();
+ check(!sharedProgDirty15()&&lookupShared(parent,c2).rec.page==0&&fileMatchesText(progressPath(),prog::Serialize(sharedProgCache)),"subsequent controlled shutdown retries pending data");
+
+ // Resume's atomic rename can fail independently of the page and logical
+ // files; never show a modal dialog after APT close.
+ session.pos=0;const string virtualFirst="Online - "+filename(parent,c1);
+ const string resumePath=path("resume"+idof(parent)),resumeTmp=resumePath+".new",oldResume=readFile(resumePath);
+ check(mkdir(resumeTmp.c_str(),0700)==0&&writeSyncedText(resumeTmp+"/blocked","x"),"block resume only");
+ staged21={parent,filename(parent,c1),c1};p=Progress12();p.file=virtualFirst;p.shown(virtualFirst.c_str(),2,4,true);
+ const auto beforeResumeDraws=display_calls;
+ MangaStop15();
+ check(fileMatchesText(resumePath,oldResume)&&readProgress(virtualFirst).page==2&&lookupShared(parent,c1).rec.page==2
+    &&display_calls==beforeResumeDraws,"blocked resume retains old mapping; current page and logical mark survive, no modal");
+ check(remove((resumeTmp+"/blocked").c_str())==0&&rmdir(resumeTmp.c_str())==0,"restore resume fixture");
+ opt.returning=0;p=Progress12();
+}
+void testDisplayedChapterIdentity(){
+ resetRuntime();const string parent=K+"/manga/chapter-identity.321",c1=parent+"/c1",c2=parent+"/c2";
+ session.parent=parent;session.chapters={c1,c2};session.pos=1;passage15().from=0;
+ const string local1=filename(parent,c1),online2="Online - "+filename(parent,c2);
+ Progress12 one;one.file=local1;one.shown(local1.c_str(),1,4,true);
+ persistDisplayed15(one,true);
+ auto a=lookupShared(parent,c1),b=lookupShared(parent,c2);
+ check(a.found&&a.rec.page==1&&!b.found,"outgoing local chapter owns its progress instead of destination");
+ check(readProgress(local1).page==1,"outgoing local marker exact");
+ session.pos=0;passage15().from=1;
+ Progress12 two;two.file=online2;two.shown(online2.c_str(),3,4,true);
+ persistDisplayed15(two,true);
+ a=lookupShared(parent,c1);b=lookupShared(parent,c2);
+ check(a.found&&a.rec.page==1&&b.found&&b.rec.page==3,"outgoing virtual chapter persisted independently on reverse transition");
+ const string unrelated="Unrelated fixture.cbz";
+ Progress12 free;free.file=unrelated;free.shown(unrelated.c_str(),2,4,true);
+ persistDisplayed15(free,true);
+ check(readProgress(unrelated).page==2&&lookupShared(parent,c1).rec.page==1&&lookupShared(parent,c2).rec.page==3,"unrelated CBZ keeps local mark without changing stale session");
+ const string other=K+"/manga/other-identity.222",oc=other+"/c1",localOther=filename(other,oc);
+ check(save("ref"+idof(localOther),{other,oc}),"exact local ref fixture");
+ Progress12 direct;direct.file=localOther;direct.shown(localOther.c_str(),2,5,true);
+ persistDisplayed15(direct,true);
+ check(lookupShared(other,oc).found&&lookupShared(other,oc).rec.page==2,"local ref resolves independently of old session");
+ const string wrong="Wrong fixture.cbz";
+ check(!save("ref"+idof(wrong),{other,c1}),"mismatched provider work write rejected");
+ check(writeSyncedText(path("ref"+idof(wrong)),serializeList15({other,c1})),"mismatched provider work corruption fixture");
+ Progress12 bad;bad.file=wrong;bad.shown(wrong.c_str(),0,1,true);persistDisplayed15(bad,true);
+ check(readProgress(wrong).page==0&&lookupShared(other,oc).rec.page==2,"mismatched chapter reference cannot create shared progress");
+ const string legacy="old-custom-name.cbz";
+ check(save("ref"+idof(legacy),{other,oc}),"legacy renamed ref fixture");
+ Progress12 old;old.file=legacy;old.shown(legacy.c_str(),4,5,true);persistDisplayed15(old,true);
+ check(lookupShared(other,oc).rec.page==2,"unconfirmed renamed ref is insufficient");
+ libraryReady=true;uid::Work w;uid::Ref ref;ref.url=other;ref.provider='K';w.refs.push_back(ref);w.downloads={legacy};w.downloadUrls={oc};libraryUnified.works["fixture"]=w;
+ persistDisplayed15(old,true);
+ check(lookupShared(other,oc).rec.page==4,"exact corroborated legacy download ref preserves shared progress");
+ const vector<pair<string,string>> providers={
+  {K+"/manga/fixture.321",K+"/manga/fixture.321/c1"},
+  {P+"/manga/123/fixture",P+"/chapters/123-10010000/fixture-chapter-1"},
+  {L+"/manga/ABCDEF/fixture",L+"/leer/ABCDEF/fixture/1"},
+  {I+"/ver/manga/fixture/5cc13fca-2e10-41e7-bbca-d70353d6a55a",I+"/ver/manga/fixture/5cc13fca-2e10-41e7-bbca-d70353d6a55a/1cc13fca-2e10-41e7-bbca-d70353d6a55a"},
+  {RSITE+"/titles/fixture",RSITE+"/manga/fixture/1-101"},
+  {MSITE+"/manga/fixture",MSITE+"/manga/fixture/1-1"}};
+ for(const auto&v:providers){
+  string u,c;session.parent=v.first;session.chapters={v.second};session.pos=0;passage15().from=-1;
+  const string name=filename(v.first,v.second);
+  check(displayedChapter15("Online - "+name,u,c)&&u==v.first&&c==v.second,"all six provider virtual identities");
+  check(save("ref"+idof(name),{v.first,v.second}),"six provider local refs stored");
+  session=Session();
+  check(displayedChapter15(name,u,c)&&u==v.first&&c==v.second,"all six provider local reference identities");
+ }
+}
+void testPresentedProgress(){
+ resetRuntime();const string parent=K+"/manga/displayed-fixture.222",chapter=parent+"/c1";
+ session.parent=parent;session.chapters={chapter};session.pos=0;
+ const string file="Online - "+filename(parent,chapter),key="page"+idof(file);
+ check(save(key,{file,"2","4","123"}),"seed existing marker");
+ auto& p=shown12();p.file=file;p.shown(file.c_str(),0,4,false);
+ persistDisplayed15(p,true);
+ check(readProgress(file).page==2&&!p.hasPresented(),"no valid image preserves existing marker");
+ p.shown(file.c_str(),1,4,true);p.shown(file.c_str(),3,4,false);
+ check(p.page==3&&p.presentedPage==1,"failed page remains navigable but not persistent");
+ Passage15 edge;edge.enabled=true;edge.request(1,3,4,p.page);
+ check(edge.edge==1&&p.presentedPage==1,"displayed error endpoint allows chapter advance without saving invalid image");
+
+ persistDisplayed15(p,true);check(readProgress(file).page==1,"return saves last valid image");
+ p.shown(file.c_str(),0,5,false);persistDisplayed15(p,true);
+ check(readProgress(file).page==1&&!p.hasPresented(),"changed count cannot persist stale displayed page");
+ p.shown(file.c_str(),4,5,true);persistDisplayed15(p,true);
+ check(readProgress(file).page==4&&readProgress(file).count==5,"valid new count saves");
+ legacyWebpResume().begin(file,5);p.shown(file.c_str(),2,5,true);persistDisplayed15(p,true);
+ check(readProgress(file).page==4,"legacy remap remains guarded before explicit navigation");
+ legacyWebpResume().navigated(file.c_str(),2,3,5);p.shown(file.c_str(),3,5,false);persistDisplayed15(p,true);
+ check(readProgress(file).page==4,"failed legacy target cannot replace marker");
+ p.shown(file.c_str(),3,5,true);persistDisplayed15(p,true);
+ check(readProgress(file).page==3,"valid navigated legacy target saves");
+ legacyWebpResume().clear();
+}
+void testProgressRetry15(){
+ resetRuntime();unifiedAlternates.clear();
+ const string file=progressPath(),tmp=file+".new",sentinel=tmp+"/blocked";
+ auto block=[&](){check(mkdir(tmp.c_str(),0700)==0&&writeSyncedText(sentinel,"blocked"),"nonempty blocked write target");};
+ auto unblock=[&](){check(remove(sentinel.c_str())==0&&rmdir(tmp.c_str())==0,"write target reopened");};
+ const string parent=K+"/manga/retry-fixture.111",chapter=parent+"/c1";
+ check(recordLogical(parent,chapter,1,10,"return"),"initial progress persisted");
+ const string original=readFile(file);
+ block();check(!recordLogical(parent,chapter,2,10,"return")&&sharedProgDirty15(),"failed direct write leaves dirty revision");
+ const auto stamp=sharedProgCache.front().stamp;
+ check(!recordLogical(parent,chapter,2,10,"return")&&sharedProgDirty15()&&fileMatchesText(file,original),"unchanged command must not falsely report persisted");
+ unblock();check(recordLogical(parent,chapter,2,10,"return")&&!sharedProgDirty15()&&sharedProgCache.front().stamp==stamp,"identical retry persists original stamp");
+ check(fileMatchesText(file,prog::Serialize(sharedProgCache)),"direct retry exact");
+
+ const string a=K+"/manga/migrate-retry-a.123",b=P+"/manga/123/migrate-retry-b";
+ const string ka=workIdentityKey(a),kb=workIdentityKey(b);check(ka!=kb,"distinct migration identities");
+ prog::Record rec;rec.workKey=max(ka,kb);rec.chapterUrl=a+"/c1";rec.provider='K';rec.file="Online-fixture.cbz";rec.page=3;rec.count=10;rec.stamp=123456;rec.evidence="fixture";
+ const string beforeMigration=prog::Serialize({rec});
+ check(writeSyncedText(file,beforeMigration),"migration fixture");sharedProgLoaded=false;sharedProgRetryAt=0;check(loadSharedProgress(),"migration loaded");
+ unifiedAlternates[a]=b;unifiedAlternates[b]=a;
+ block();reconcileProgressKeys();check(sharedProgDirty15()&&sharedProgCache.front().workKey==min(ka,kb)&&fileMatchesText(file,beforeMigration),"migration failed on SD but remains in RAM");
+ unblock();sharedProgSaveRetryAt=0;reconcileProgressKeys();
+ check(!sharedProgDirty15()&&fileMatchesText(file,prog::Serialize(sharedProgCache))&&sharedProgCache.front().stamp==rec.stamp,"moved==0 still retries dirty migration");
+
+ auto deferred=[&](int page){
+  pendingKey05="page-retry-fixture";pendingMark05={"local-fixture.cbz",to_string(page),"10","123"};
+  pendingLogParent21=parent;pendingLogChapter21=chapter;pendingLogPage21=page;pendingLogCount21=10;
+  deferReturnPersist15();
+ };
+ const string beforeDeferred=readFile(file);
+ block();deferred(4);persistDrainReturnMain();
+ check(sharedProgDirty15()&&fileMatchesText(file,beforeDeferred)&&load("page-retry-fixture").size()==4,"worker failure retains dirty progress and legacy marker");
+ unblock();deferred(4);persistDrainReturnMain();
+ check(!sharedProgDirty15()&&fileMatchesText(file,prog::Serialize(sharedProgCache)),"unchanged deferred return retries");
+ deferred(5);
+ check(recordLogical(parent,chapter,6,10,"return")&&!sharedProgDirty15()&&fileMatchesText(file,prog::Serialize(sharedProgCache)),"newer revision survives stale worker result");
+ auto lookup=lookupShared(parent,chapter);check(lookup.found&&lookup.rec.page==6,"latest page persisted");
+ block();check(!recordLogical(parent,chapter,7,10,"return")&&sharedProgDirty15(),"failure before shutdown");
+ unblock();persistShutdownMain();check(!sharedProgDirty15()&&fileMatchesText(file,prog::Serialize(sharedProgCache)),"shutdown retries pending progress");
+ check(lookupShared(parent,chapter).rec.page==7,"last page retained");
+ unifiedAlternates.clear();
+}
+void testAlternateReadGuard03(){
+ resetRuntime();
+ const string a=K+"/manga/fixture-one.111",b=P+"/manga/123/fixture-one";
+ const string c=K+"/manga/fixture-two.222",d=P+"/manga/234/fixture-two";
+ check(suni::CompatiblePair(a,b)&&suni::CompatiblePair(c,d),"compatible fixture pairs");
+ const string file=path("altPairs"),old=file+".old",good=a+"\t"+b+"\n";
+ const string malformed=good+string(200000,'x')+"\t"+d+"\n";
+ check(writeSyncedText(file,malformed)&&writeSyncedText(old,good),"malformed alternate fixture");
+ auto snap=readAlternateSnapshot03();
+ check(snap.primary&&snap.writable&&snap.rows.size()==1&&fileMatchesText(file,good)&&fileMatchesText(old,good)&&fileMatchesText(file+".corrupt",malformed),"verified backup restored and original preserved");
+ unifiedAlternates.clear();loadSavedAlternates();
+ check(unifiedAlternates[a]==b&&unifiedAlternates[b]==a,"restored association loaded");
+ unifiedAlternates[c]=d;unifiedAlternates[d]=c;persistAlternates();
+ const string updated=good+c+"\t"+d+"\n";
+ check(fileMatchesText(file,updated)&&fileMatchesText(old,good)&&fileMatchesText(file+".corrupt",malformed),"additional association writes without damaging backup");
+ remove(file.c_str());
+ snap=readAlternateSnapshot03();
+ check(snap.primary&&snap.writable&&fileMatchesText(file,good)&&fileMatchesText(old,good),"missing primary restored");
+ const string oversized(kAltPairFileCap03+1,'z');
+ check(writeSyncedText(file,oversized),"oversized fixture");persistAlternates();
+ check(fileMatchesText(file,oversized)&&fileMatchesText(old,good),"oversized primary never rotates over backup");
+ check(writeSyncedText(file,malformed),"blocked fixture");check(mkdir((file+".restore.new").c_str(),0700)==0,"blocked restore directory");persistAlternates();
+ check(fileMatchesText(file,malformed)&&fileMatchesText(old,good),"blocked restore leaves both unchanged");
+ rmdir((file+".restore.new").c_str());remove(old.c_str());
+ snap=readAlternateSnapshot03();
+ check(!snap.writable&&snap.rows.size()==1&&snap.rows.front()==a+"\t"+b,"salvage valid rows with no backup, no writes");
+ persistAlternates();check(fileMatchesText(file,malformed),"no backup means original retained");
+ const string legacy=a+"\t"+b+"\r\n"+c+"\t"+d;
+ check(writeSyncedText(file,legacy),"CRLF and no trailing newline fixture");
+ snap=readAlternateSnapshot03();check(snap.primary&&snap.writable&&snap.rows.size()==2&&snap.raw==legacy,"legacy line endings accepted");
+ auto &available=network_buffer_guard::TestAvailableBytes();available.store(network_buffer_guard::kSpareHeapBytes);
+ persistAlternates();check(fileMatchesText(file,legacy)&&metadataMissing15(old),"low heap cannot overwrite primary");
+ available.store(UINT64_MAX);snap=readAlternateSnapshot03();check(snap.primary&&snap.writable&&snap.rows.size()==2,"heap returned; retry successful");
+ unifiedAlternates.clear();
+}
+
+void testAlternateBatch03(){
+ resetRuntime();unifiedAlternates.clear();
+ const string file=path("altPairs");
+ const string a=K+"/manga/existing-pair.654",b=P+"/manga/654/existing-pair";
+ const string initial=a+"\t"+b+"\n";
+ check(writeSyncedText(file,initial),"initial association fixture");
+ loadSavedAlternates();
+ List raw;map<string,string> alts;
+ for(int n=1;n<=100;++n){
+  const string slug="batch-pair-"+to_string(n);
+  raw.push_back(K+"/manga/"+slug+"."+to_string(n));
+  raw.push_back(P+"/manga/"+to_string(n)+"/"+slug);
+ }
+ const List grouped=groupReliable(raw,alts);
+ check(grouped.size()==100&&alts.size()==200,"all 100 pairs grouped in live view");
+ const auto snap=readAlternateSnapshot03();
+ check(snap.primary&&snap.writable&&snap.rows.size()==101&&fileMatchesText(file+".old",initial),"single durable write preserves exact pre-batch backup");
+ for(size_t n=0;n<raw.size();n+=2)check(unifiedAlternates[raw[n]]==raw[n+1]&&unifiedAlternates[raw[n+1]]==raw[n],"live associations exact");
+ const string c=K+"/manga/progress-test-a.771",d=P+"/manga/771/progress-test-b";
+ const string k1=workIdentityKey(c),k2=workIdentityKey(d);check(k1!=k2,"distinct work keys for migration");
+ prog::Record rec;rec.workKey=max(k1,k2);rec.chapterUrl=c+"/c1";rec.provider='K';rec.file="Online-fixture.cbz";rec.page=3;rec.count=8;rec.stamp=12345;rec.evidence="fixture";
+ check(writeSyncedText(progressPath(),prog::Serialize({rec})),"progress fixture");
+ sharedProgLoaded=false;sharedProgRetryAt=0;check(loadSharedProgress(),"load progress fixture");
+ const string prior=readFile(file);
+ {
+  AlternateBatch03 batch;
+  rememberAlternate(c,d);
+  check(fileMatchesText(file,prior),"disjoint association deferred until batch end");
+ }
+ check(sharedProgCache.size()==1&&sharedProgCache.front().workKey==min(k1,k2)&&sharedProgCache.front().page==3,"batch migrates progress without loss");
+ check(fileMatchesText(file+".old",prior)&&readAlternateSnapshot03().rows.size()==102,"batch persists then migrates");
+ unifiedAlternates.clear();
+}
+void testLibraryReadGuard15(){
+ resetRuntime();SdLibraryFs fs;uid::Library authoritative,stale;
+ uid::Work a;a.id="W-one";a.lang=locale::Lang::En;a.canonicalTitle="One";a.normKey="one";a.refs.push_back(uid::Ref{'K',"https://mangakatana.com/manga/fixture-one.111","fixture-one","One",""});
+ uid::Work b=a;b.id="W-two";b.canonicalTitle="Two";b.refs.front().url="https://mangakatana.com/manga/fixture-two.222";b.refs.front().slug="fixture-two";
+ authoritative.works[a.id]=a;authoritative.works[b.id]=b;stale.works[a.id]=a;
+ const string good=uid::SerializeLibrary(authoritative),old=uid::SerializeLibrary(stale),file=path("libraryV2"),backup=path("libraryV2.old");
+ check(writeSyncedText(file,good)&&writeSyncedText(backup,old),"library primary and stale backup fixtures");
+ auto&available=network_buffer_guard::TestAvailableBytes();available.store(network_buffer_guard::kSpareHeapBytes);uid::Library lib;mig::Report report;mig::LegacyInputs inputs;
+ check(!mig::LoadOrMigrate(fs,inputs,lib,report)&&!report.writable,"unreadable library not treated as missing");
+ check(!mig::SaveLibrary(fs,stale)&&fileMatchesText(file,good)&&fileMatchesText(backup,old),"low heap save refuses to overwrite authoritative data");
+ available.store(UINT64_MAX);check(mig::LoadOrMigrate(fs,inputs,lib,report)&&report.writable&&lib.works.size()==2,"retry loads authoritative library");
+ const string corrupt="M3LIB\t2\n"+string(512*1024,'\t')+"\n";
+ check(writeSyncedText(backup,good)&&writeSyncedText(file,corrupt),"delimiter-heavy library damage fixture");
+ for(int n=1;n<=10;++n)check(writeSyncedText(file+".corrupt"+(n==1?string():"."+to_string(n)),"older-damage"),"occupied corruption slot");
+ check(mig::LoadOrMigrate(fs,inputs,lib,report)&&!report.writable&&lib.works.size()==2,"read-only backup when damage cannot be preserved");
+ check(fileMatchesText(file,corrupt)&&fileMatchesText(backup,good),"unpreserved damage and backup untouched");
+ remove((file+".corrupt.10").c_str());check(mkdir((file+".restore.new").c_str(),0700)==0,"blocked restore fixture");
+ check(mig::LoadOrMigrate(fs,inputs,lib,report)&&!report.writable&&fileMatchesText(file,corrupt)&&fileMatchesText(backup,good),"blocked restore keeps valid backup and exact old primary");
+ rmdir((file+".restore.new").c_str());
+ check(mig::LoadOrMigrate(fs,inputs,lib,report)&&report.writable&&lib.works.size()==2&&fileMatchesText(file,good)&&fileMatchesText(backup,good)&&fileMatchesText(file+".corrupt.10",corrupt),"validated backup restores without rotating damaged primary over backup");
+ check(mkdir((file+".old.new").c_str(),0700)==0,"blocked backup-copy fixture");
+ check(!mig::SaveLibrary(fs,stale)&&fileMatchesText(file,good)&&fileMatchesText(backup,good),"native verified replace refuses failed backup without changing either file");
+ rmdir((file+".old.new").c_str());
+ check(mig::SaveLibrary(fs,stale)&&fileMatchesText(file,old)&&fileMatchesText(backup,good),"ordinary later save retains previous valid library");
+}
+
 void testMemoryPressureAndCovers() {
   resetRuntime();
+  {CoverRetry12 retry;Loader loader(retry);loader.data.assign(policy::kMaxCoverBytes,'x');
+   check(loader.data.capacity()>=policy::kMaxCoverBytes,"reuse buffer fixture");
+   loader.clear();check(loader.data.empty()&&loader.data.capacity()<4096,"explicit cover clear releases compressed buffer");}
   audit19::begin("memory");
   image_memory::Bytes buffer;
   check(buffer.resize(4), "small buffer allocate");
@@ -918,12 +1931,14 @@ void testMemoryPressureAndCovers() {
   for (int i = 1; i <= 6; ++i)
     urlsBig.push_back(imageUrl("mem-big", i));
   manga_online::Prepare("Online - mem-big.cbz", chapBig, urlsBig);
-  std::string big = jpeg;
   const size_t targetSize = 3u * 1024u * 1024u;
-  if (big.size() < targetSize) big.resize(targetSize, 0);
-  for (int i = 0; i < 6; ++i)
-    check(manga_online::Prime15(chapBig, urlsBig[i], big) == (i < 4),
-          "cache byte budget rejects pages over 12 MiB");
+  std::string big = largeCompleteJpeg(jpeg,targetSize);
+  check(big.size()==targetSize && m3::imageCompleteBytes((const unsigned char*)big.data(),big.size()), "exact-size complete JPEG fixture");
+  for (int i = 0; i < 6; ++i) {
+    bool accepted=manga_online::Prime15(chapBig, urlsBig[i], big);
+    if(accepted != (i < 4)) std::fprintf(stderr,"cache budget i=%d accepted=%d size=%zu capacity=%zu\n%s\n",i,int(accepted),big.size(),big.capacity(),logText("r07_http.log").c_str());
+    check(accepted == (i < 4), "cache byte budget rejects pages over 12 MiB");
+  }
   httpLog = logText("r07_http.log");
   check(httpLog.find("reason=budget") != std::string::npos,
         "cache byte budget rejection telemetry");
@@ -1014,18 +2029,187 @@ void testReopenRead() {
 }
 
 std::string findPageIndexFile() {
-  DIR *d = opendir(paths::GetSdmcBase().c_str());
+  DIR *d = opendir(pageIndexDirectory05().c_str());
   if (!d) return "";
   std::string found;
   while (auto e = readdir(d)) {
     std::string n = e->d_name;
     if (n.compare(0,8,"pageurls") == 0 && n.find(".new") == std::string::npos) {
-      found = paths::GetSdmcBase() + "/" + n;
+      found = pageIndexDirectory05() + "/" + n;
       break;
     }
   }
   closedir(d);
   return found;
+}
+
+void testPredictionSeedHeap(){
+ resetRuntime();
+ const string chapter=chapterUrl("seed-heap"),file="Online - seed-heap.cbz";
+ List urls;for(size_t i=0;i<policy::kMaxPages;++i)urls.push_back(gBase+"/img/seed-"+to_string(i)+"/"+string(800,'x')+".jpg");
+ check(manga_online::Prepare(file,chapter,urls),"real current virtual index");
+ check(manga_online::Prime15(chapter,urls[5],readFile(gJpegPath)),"selected page already warm");
+ prediction17.select(chapter);prediction17.page=5;prediction17.total=800;
+ List owned=urls;const uint64_t before=network_buffer_guard::TestAvailableBytes().load();
+ network_buffer_guard::TestAvailableBytes().store(network_buffer_guard::kSpareHeapBytes+128*1024);
+ const bool refused=!prediction17.seed(chapter,urls,osGetTime())&&prediction17.job.urls.empty()&&!prediction17.job.handle;
+ fprintf(stderr,"prediction_seed_lowheap_refused=%d rows=%zu\n",refused,prediction17.job.urls.size());
+ check(refused,"optional predictive URL list copy is declined under low heap");
+ const bool moved=prediction17.seedOwned(chapter,move(owned),osGetTime());
+ check(moved&&owned.empty()&&prediction17.job.urls==urls&&prediction17.job.imageUrl==urls[5]&&!prediction17.job.handle,"already-owned index moves despite denied copy and preserves warm page");
+ network_buffer_guard::TestAvailableBytes().store(before);
+ prediction17.reset();prediction17.select(chapter);prediction17.page=5;prediction17.total=800;
+ check(prediction17.seed(chapter,urls,osGetTime())&&prediction17.job.urls==urls,"borrowed prediction retries after memory recovers");
+ prediction17.reset();MangaStop15();
+ puts("PASS prediction seed low heap, disk ownership, exact warm page and retry");
+}
+
+void testOwnedPageIndex(){
+ resetRuntime();
+ const string priorFile="Online - owned-prior.cbz",priorChap=chapterUrl("owned-prior"),priorUrl=imageUrl("owned-prior",1);
+ const string nextFile="Online - owned-next.cbz",nextChap=chapterUrl("owned-next"),nextTarget=string(manga_online::Folder())+"/"+nextFile;
+ check(manga_online::Prepare(priorFile,priorChap,{priorUrl}),"prior identity");
+ List owned;for(size_t i=0;i<policy::kMaxPages;++i)owned.push_back(gBase+"/img/owned-"+to_string(i)+"/"+string(800,'x')+".jpg");
+ const List expected=owned;const uint64_t savedAvailable=network_buffer_guard::TestAvailableBytes().load();
+ network_buffer_guard::TestAvailableBytes().store(network_buffer_guard::kSpareHeapBytes+128*1024);
+ const bool copyRefused=!manga_online::Prepare(nextFile,nextChap,owned);
+ const bool optionalRefused=!pageListCopyAllowed15(owned);
+ const bool moved=manga_online::PrepareOwned(nextFile,nextChap,owned);
+ fprintf(stderr,"owned_prepare_copy_refused=%d optional_copy_refused=%d moved=%d caller_empty=%d\n",copyRefused,optionalRefused,moved,(int)owned.empty());
+ check(copyRefused&&optionalRefused&&moved&&owned.empty(),"reuse caller allocation when redundant URL copies exceed heap budget");
+ network_buffer_guard::TestAvailableBytes().store(savedAvailable);
+ vector<CbzPageEntry> rows;check(manga_online::Index(nextTarget,&rows)&&rows.size()==expected.size(),"moved online list remains indexable");
+ for(size_t i=0;i<rows.size();++i)check(rows[i].path==expected[i]&&rows[i].normalized_path==nextChap,"exact moved page URL");
+ List invalid={gBase+"/img/"+string(2200,'x')};const List exactInvalid=invalid;
+ check(!manga_online::PrepareOwned("invalid",nextChap,invalid)&&invalid==exactInvalid&&manga_online::Index(nextTarget,&rows),"invalid owned list remains with caller and prior identity intact");
+ MangaStop15();
+ puts("PASS owned page URL transfer, optional copy guard, exact index and failure ownership");
+}
+
+void testOnlinePageIdentity(){
+ resetRuntime();
+ const string a="https://fixture.invalid/page/0b182946287218b0",b="https://fixture.invalid/page/5312a3e0a19e7ff3",other="https://fixture.invalid/page/other";
+ const string file="Online - identities.cbz",chapter="https://fixture.invalid/chapter",nextFile="Online - next identities.cbz",nextChapter=chapter+"/next";
+ List urls(160,other);urls[3]=urls[157]=a;
+ const auto h=online_page_identity::Hash(a);check(h==online_page_identity::Hash(b),"genuine FNV32 collision fixture");
+ auto index=online_page_identity::Build(urls);size_t matches=0;
+ online_page_identity::Visit(index,urls,a,h,[&](size_t i){if(i==3||i==157)++matches;return false;});
+ check(matches==2&&online_page_identity::Contains(index,urls,a,h)&&!online_page_identity::Contains(index,urls,b,h),"collision safe exact duplicates");
+ check(manga_online::Prepare(file,chapter,urls),"indexed virtual chapter");
+ const string jpeg=readFile(gJpegPath);check(manga_online::Prime15(chapter,a,jpeg)&&!manga_online::Prime15(chapter,b,jpeg),"real service membership exact despite collision");
+ CbzPageEntry e;e.path=b;e.normalized_path=chapter;manga_online::SharedBytes bytes;
+ check(!manga_online::ReadShared(e,&bytes,format_limits::kMaxCbzPageEntryBytes)&&!bytes,"colliding unknown URL rejected before network");
+ check(manga_online::Prepare(nextFile,nextChapter,{b},true)&&manga_online::Prime15(nextChapter,b,jpeg),"next small fallback identity");
+ check(manga_online::RollbackPreparedTransition()&&manga_online::Prime15(chapter,a,jpeg)&&!manga_online::Prime15(chapter,b,jpeg),"rollback restores exact large page index");
+ vector<CbzPageEntry> rows;check(manga_online::Index(string(manga_online::Folder())+"/"+file,&rows)&&rows.size()==160&&rows[3].path==a&&rows[157].path==a,"duplicates and original order preserved");
+ MangaStop15();
+ puts("PASS indexed service exact collision, duplicate pages, fallback and rollback");
+}
+
+void testOnlinePrepareHeapGuard(){
+ resetRuntime();
+ const string priorFile="Online - prepare-prior.cbz",priorChapter=chapterUrl("prepare-prior"),priorUrl=imageUrl("prepare-prior",1);
+ const string priorTarget=string(manga_online::Folder())+"/"+priorFile;
+ const string nextFile="Online - prepare-next.cbz",nextChapter=chapterUrl("prepare-next"),nextTarget=string(manga_online::Folder())+"/"+nextFile;
+ List urls;for(size_t i=0;i<policy::kMaxPages;++i)urls.push_back(gBase+"/img/prepare-"+to_string(i)+"/"+string(800,'x')+".jpg");
+ manga_online::Prepare(priorFile,priorChapter,{priorUrl});
+ check(manga_online::Prime15(priorChapter,priorUrl,readFile(gJpegPath)),"prior page cached");
+ CbzPageEntry priorEntry;priorEntry.path=priorUrl;priorEntry.normalized_path=priorChapter;
+ vector<CbzPageEntry> entries;
+ const uint64_t savedAvailable=network_buffer_guard::TestAvailableBytes().load();
+ network_buffer_guard::TestAvailableBytes().store(network_buffer_guard::kSpareHeapBytes+128*1024);
+ const bool refused=!manga_online::Prepare(nextFile,nextChapter,urls);
+ const bool sameOk=manga_online::Prepare(priorFile,priorChapter,{priorUrl});
+ network_buffer_guard::TestAvailableBytes().store(savedAvailable);
+ const bool preserved=manga_online::Index(priorTarget,&entries)&&entries.size()==1&&entries[0].path==priorUrl&&manga_online::CachedPage(priorEntry);
+ fprintf(stderr,"online_prepare_prior_preserved=%d\n",(int)preserved);
+ check(refused&&sameOk&&preserved,"low-heap new chapter does not replace prior virtual identity/cache; unchanged identity still usable");
+ check(manga_online::Prepare(nextFile,nextChapter,urls),"valid new chapter prepared after memory recovers");
+ check(manga_online::Index(nextTarget,&entries)&&entries.size()==800,"new chapter retries after heap returns");
+ check(!manga_online::Index(priorTarget,&entries),"successful new chapter invalidates prior identity");
+ puts("PASS transactional prepare preserves old chapter on low heap; valid retry switches identity");
+}
+
+void testOnlineIndexHeapGuard(){
+ resetRuntime();
+ const string file="Online - heap-index.cbz",chapter=gBase+"/chapter/heapsafe-"+string(430,'r');
+ const string target=string(manga_online::Folder())+"/"+file;
+ List urls;for(size_t i=0;i<policy::kMaxPages;++i)urls.push_back(gBase+"/img/heap-"+to_string(i)+"/"+string(800,'x')+".jpg");
+ manga_online::Prepare(file,chapter,urls);
+ vector<CbzPageEntry> entries;
+ const uint64_t savedAvailable=network_buffer_guard::TestAvailableBytes().load();
+ network_buffer_guard::TestAvailableBytes().store(network_buffer_guard::kSpareHeapBytes+128*1024);
+ bool memoryFailure=false;
+ const bool low=manga_online::Index(target,&entries,&memoryFailure);
+ fprintf(stderr,"online_index_lowheap_accepted=%d rows=%zu memory=%d\n",(int)low,entries.size(),(int)memoryFailure);
+ check(!low&&memoryFailure&&entries.empty(),"low-heap online index declines before 800 URL/reference allocations");
+ network_buffer_guard::TestAvailableBytes().store(savedAvailable);
+ check(manga_online::Index(target,&entries,&memoryFailure)&&!memoryFailure&&entries.size()==urls.size(),"same index retries after memory returns");
+ memoryFailure=true;check(!manga_online::Index("manga-online:/invalid",&entries,&memoryFailure)&&!memoryFailure,"invalid identity is not reported as memory pressure");
+ for(size_t i=0;i<entries.size();++i)check(entries[i].path==urls[i]&&entries[i].normalized_path==chapter&&entries[i].offset==0&&entries[i].uncompressed_size==0,"exact virtual page index fields and order");
+ List oversized=urls;oversized.push_back(urls[0]);
+ check(!manga_online::Prepare(file,chapter,oversized),"oversized page count rejected before identity replacement");
+ check(!online_page_index::Build(oversized,chapter,entries)&&entries.empty(),"oversized online index count rejected");
+ const List longUrl={gBase+"/img/"+string(2200,'x')};
+ check(!manga_online::Prepare(file,chapter,longUrl),"oversized URL rejected before identity replacement");
+ check(!online_page_index::Build(longUrl,chapter,entries)&&entries.empty(),"oversized online index URL rejected");
+ manga_online::Prepare(file,chapter,urls);
+ check(manga_online::Index(target,&entries)&&entries.size()==800,"valid online index still opens after rejected data");
+ puts("PASS 800 online pages; guarded low heap, exact fields/order, count and URL cap, retry");
+}
+
+void testPageIndexDirectoryCompatibility(){
+ resetRuntime();
+ const string parent=seriesUrl("legacy-page-cache"),chapter=chapterUrl("legacy-page-cache");
+ const string legacy=path(pageIndexName05(parent,chapter)),current=pageIndexFile05(parent,chapter);
+ List urls={imageUrl("legacy-page-cache",1),imageUrl("legacy-page-cache",2)};
+ const string old=to_string((unsigned long long)time(nullptr))+"\n2\n"+parent+"\n"+chapter+"\n"+serializeList15(urls);
+ check(writeSyncedText(legacy,old),"valid flat legacy index fixture");
+ List rows;check(loadPageIndex05(parent,chapter,rows,2)&&rows==urls&&!fileExists(current),"legacy read when dedicated absent");
+ check(samePageIndexOnDisk05(parent,chapter,urls),"fresh legacy comparison still exact");
+ for(int i=0;i<600;++i)check(writeSyncedText(path("fixture-unrelated-"+to_string(i)),"fixture"),"unrelated base directory fixture");
+ testPageIndexTrimVisits15=0;List newer={imageUrl("legacy-page-cache",3),imageUrl("legacy-page-cache",4)};
+ bool trimmed=false;check(savePageIndex05Pure05(parent,chapter,newer,trimmed)&&fileExists(current),"new cache written to dedicated directory");
+ check(testPageIndexTrimVisits15<=4&&readFile(legacy)==old,"trim scans dedicated only; legacy untouched");
+ check(loadPageIndex05(parent,chapter,rows,2)&&rows==newer,"dedicated preferred");
+ const string bad=to_string((unsigned long long)time(nullptr))+"\n2\n"+parent+"\n"+chapter+"\ninvalid\n";
+ check(writeSyncedText(current,bad)&&!loadPageIndex05(parent,chapter,rows,2)&&rows.empty(),"malformed dedicated primary does not fall back to stale legacy");
+ check(readFile(current)==bad&&readFile(legacy)==old,"bad cache read never mutates old/new");
+ invalidateIndex05(chapter);
+ check(!fileExists(current)&&!fileExists(legacy),"chapter invalidation removes both cache generations");
+ resetRuntime();
+ puts("PASS dedicated page index, exact legacy fallback, bounded trim, invalid primary and dual invalidation");
+}
+
+void testPageIndexStrictGuard(){
+ resetRuntime();
+ const string parent=seriesUrl("strict-index"),chapter=chapterUrl("strict-index"),file=pageIndexFile05(parent,chapter);
+ List expected={imageUrl("strict-index",1),imageUrl("strict-index",2),imageUrl("strict-index",3)};
+ check(savePageIndex05(parent,chapter,expected),"write known page index");
+ const string valid=readFile(file);
+ List rows;check(loadPageIndex05(parent,chapter,rows,3)&&rows==expected,"valid exact ordered URLs");
+ auto writeRaw=[&](const string&raw){std::ofstream out(file,std::ios::binary|std::ios::trunc);out.write(raw.data(),raw.size());out.close();check(bool(out),"write damaged index fixture");};
+ const string stamp=to_string((unsigned long long)time(nullptr));const string head=stamp+"\n3\n"+parent+"\n"+chapter+"\n";
+ const string list=serializeList15(expected);
+ vector<string> invalid={
+  head+"invalid row\n"+list,
+  head+list+expected[0]+"\n",
+  stamp+"junk\n3\n"+parent+"\n"+chapter+"\n"+list,
+  stamp+"\n3x\n"+parent+"\n"+chapter+"\n"+list,
+  head+list.substr(0,list.size()-1),
+  head+expected[0]+"\n"+string(1050,'a')+"\n"+expected[1]+"\n"+expected[2]+"\n",
+  head+expected[0]+"\nhttps:// invalid\n"+expected[2]+"\n"};
+ string embedded=head+expected[0];embedded.push_back('\0');embedded+="bad\n"+expected[1]+"\n"+expected[2]+"\n";invalid.push_back(embedded);
+ int rejected=0;
+ for(const auto&bad:invalid){writeRaw(bad);rows={"old"};if(!loadPageIndex05(parent,chapter,rows,3)&&rows.empty()&&!samePageIndexOnDisk05(parent,chapter,expected))++rejected;check(readFile(file)==bad,"bad cache never modified by read");}
+ fprintf(stderr,"strict_page_index_rejected=%d/%zu\n",rejected,invalid.size());
+ check(rejected==(int)invalid.size(),"all malformed indexes rejected instead of page reorder");
+ writeRaw(valid);network_buffer_guard::TestAvailableBytes().store(1024);
+ check(!loadPageIndex05(parent,chapter,rows,3)&&rows.empty(),"cache read declined under heap pressure");
+ network_buffer_guard::TestAvailableBytes().store(std::numeric_limits<uint64_t>::max());
+ check(loadPageIndex05(parent,chapter,rows,3)&&rows==expected&&samePageIndexOnDisk05(parent,chapter,expected),"valid cache restored after pressure");
+ check(!loadPageIndex05(parent,chapter,rows,2)&&rows.empty(),"expected count must match");
+ puts("PASS strict page index: eight malformed inputs, exact order, count and low-heap retry");
 }
 
 void testDiskIndex() {
@@ -1037,6 +2221,10 @@ void testDiskIndex() {
   const std::string first = openSessionDirect("grid");
   check(!first.empty(), "disk index initial open");
   check(statCount("/chapter/disk-series") == 1, "disk index initial fetch");
+  // The reconstructible chapter index is intentionally persisted on the
+  // deferred worker; opening the reader is not a completion barrier.
+  // Drain without discarding the index before testing disk persistence.
+  persistDrainAllMain(false);
   const std::string file = findPageIndexFile();
   check(!file.empty(), "chapter index persisted to SD");
   MangaStop15();
@@ -1101,7 +2289,7 @@ void testDiskIndex() {
     check(savePageIndex05(p, chapterUrl("trim"), urls), "index save under cap");
   }
   int count = 0;
-  DIR *d = opendir(paths::GetSdmcBase().c_str());
+  DIR *d = opendir(pageIndexDirectory05().c_str());
   check(d != nullptr, "index directory readable");
   while (auto e = readdir(d)) {
     std::string n = e->d_name;
@@ -1249,7 +2437,12 @@ void repairCase21(){
  string name=filename(u,next);staged21={u,name,next};
  check(save("resume"+idof(u),{u,filename(u,old),old}),"seed old mark");
  commit21();check(load("resume"+idof(u))[2]==old,"unseen page cannot commit");
- shown12().file="Online - "+name;shown12().page=1;shown12().count=2;commit21();
+ shown12().file="Online - "+name;shown12().shown(shown12().file.c_str(),1,2,false);commit21();
+ check(load("resume"+idof(u))[2]==old&&!shown12().hasPresented(),"waiting or failed image cannot commit staged chapter");
+ shown12().shown(shown12().file.c_str(),0,2,true);
+ shown12().shown(shown12().file.c_str(),1,2,false);commit21();
+ check(readProgress(shown12().file).page==0&&shown12().page==1&&shown12().presentedPage==0,"last valid displayed page committed, attempted position retained");
+ shown12().shown(shown12().file.c_str(),1,2,true);staged21={u,name,next};commit21();
  check(load("resume"+idof(u))[2]==next&&readProgress(shown12().file).page==1,"commit on display");
 }
 void transferRestart21(){
@@ -1259,7 +2452,10 @@ void transferRestart21(){
  configureDirect(parent,{ch},0);auto target=openSessionDirect("grid");
  vector<CbzPageEntry> entries;check(manga_online::Index(target,&entries),"restart index");
  vector<unsigned char> data;std::atomic<bool> interrupted{true};
- check(!manga_online::Read(entries[0],&data,3000000,&interrupted),"reader paused");
+ check(!manga_online::Read(entries[0],&data,3000000,&interrupted),"pre-cancelled reader does not claim transfer");
+ interrupted.store(false);std::thread interrupt([&]{std::this_thread::sleep_for(std::chrono::milliseconds(20));interrupted.store(true,std::memory_order_release);});
+ const bool partial=manga_online::Read(entries[0],&data,3000000,&interrupted);interrupt.join();
+ check(!partial&&data.empty(),"claimed transfer paused while in flight");
  check(readAndDraw(target,0),"replacement reader completes");
  check(statCount("/img/trickle-restart/p1.jpg")==1,"one HTTP request across restart");
  check(logText("r07_http.log").find("transfer_park")!=string::npos,"preserved partial transfer");
@@ -1540,9 +2736,7 @@ void testHttpTlsReuse() {
   const std::string chapterBig = gBase + "/chapter/tls-big";
   List urlsBig = {imageUrl("tls-big", 1), imageUrl("tls-big", 2)};
   manga_online::Prepare("Online - big.cbz", chapterBig, urlsBig);
-  std::string big;
-  big.assign(readFile(gJpegPath));
-  big.resize(3u * 1024u * 1024u, 0);
+  std::string big=largeCompleteJpeg(readFile(gJpegPath),3u * 1024u * 1024u);
   big.reserve(4u * 1024u * 1024u);
   check(manga_online::Prime15(chapterBig, urlsBig[0], std::move(big)),
         "prime 3 MiB page with 4 MiB capacity");
@@ -1899,7 +3093,42 @@ struct SwitchFakeNet {
   }
 };
 
+// Use the production runner and real HTTPS callbacks with a controlled
+// fixture URL. Override each easy handle before the first multi_perform.
+void testSearchTransportEmpty(){
+ resetRuntime();contentLanguage=Lang::En;Network net;net.isolated=true;
+ auto run=[&](const char*a,const char*b,const char*expected,size_t failures){
+  UnifiedMenuSearch usr;
+  check(usr.begin(net,"fictional title"),"fixture search initialized");check(usr.chans.size()==2,"two planned channels");
+  for(size_t i=0;i<usr.chans.size();++i){
+   const auto url=gBase+"/search-fixture/"+(i?a:b);
+   check(usr.chans[i].h&&curl_easy_setopt(usr.chans[i].h,CURLOPT_URL,url.c_str())==CURLE_OK,"redirected to local HTTPS fixture before poll");
+  }
+  bool finished=false;const auto start=std::chrono::steady_clock::now();
+  while(!finished&&std::chrono::steady_clock::now()-start<std::chrono::seconds(10)){
+   usr.poll(net,finished);if(!finished)std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  check(finished&&usr.state.Finished()&&usr.state.Entries().empty(),"empty fixture completed");
+  const auto&met=usr.state.GetMetrics();
+  check(met.providerError.size()==failures,"correct number of failing providers");
+  check(!strcmp(suni::EmptySearchKey(2,met.providerError.size(),usr.timedOut),expected),"correct empty search message");
+  usr.finishLog();
+ };
+ run("empty","empty","Sin resultados",0);
+ run("failure","failure","Fallaron todas las fuentes.",2);
+ run("failure","empty","Sin resultados en fuentes disponibles.",1);
+ run("challenge","empty","Sin resultados en fuentes disponibles.",1);
+ // A cancelled language generation cannot re-populate the new results.
+ UnifiedMenuSearch cancelled;check(cancelled.begin(net,"old content"),"old search created");
+ const auto oldgen=cancelled.state.Generation();cancelled.cancel();contentLanguage=Lang::Ru;
+ check(!cancelled.active&&cancelled.state.Cancelled()&&cancelled.state.Generation()!=oldgen,"old search cancelled and generation invalidated");
+ bool finished=false;check(!cancelled.poll(net,finished)&&!finished,"cancelled runner cannot publish results");
+}
 void r08e1Switch() {
+  std::vector<suni::Item> emptyItems;
+  check(!usParse('K',"<html><title>Just a moment...</title><script>cf-chl-xyz</script></html>",K+"/search",emptyItems),"explicit HTTP challenge not falsely classified empty result");
+  check(usParse('K',"<html><body>No results found</body></html>",K+"/search",emptyItems)&&emptyItems.empty(),"ordinary empty search still succeeds");
+
   resetRuntime();
   contentLanguage = Lang::En;
   unifiedAlternates.clear();
@@ -2050,6 +3279,8 @@ int main(int argc, char **argv) {
     testPredictionFinishedReused();
   else if (scenario == "prediction_inflight")
     testPredictionInflightAdopted();
+  else if (scenario == "encoded_inflight")
+    testPredictionInflightAdopted(true);
   else if (scenario == "index_inflight")
     testIndexInflightSlow();
   else if (scenario == "cancel_index_wait")
@@ -2060,10 +3291,70 @@ int main(int argc, char **argv) {
     testNetworkErrorsAndMalformed();
   else if (scenario == "slow_interrupt_cancel")
     testSlowInterruptedCancelled();
+  else if (scenario == "main_reader_cancel")
+    testMainReaderCancel();
+  else if (scenario == "old_cache_limit")
+    testOldCacheLimit();
+  else if (scenario == "low_heap_receive")
+    testLowHeapReceive();
+  else if (scenario == "encoded_cache_view")
+    testEncodedCacheView();
   else if (scenario == "rapid_pages_selection")
     testRapidPagesAndSelection();
+  else if (scenario == "splash_apt_exit")
+    testSplashAptExit();
+  else if (scenario == "online_transition_rollback")
+    testOnlineTransitionRollback();
+  else if (scenario == "neighbor_apt_exit")
+    testNeighborAptExit();
   else if (scenario == "chapters_local")
     testBidirectionalChaptersAndLocal();
+  else if (scenario == "menu_apt_exit")
+    testMenuAptExit();
+  else if (scenario == "download_ui_apt_exit")
+    testDownloadUiAptExit();
+  else if (scenario == "queue_apt_exit")
+    testQueueAptExit();
+  else if (scenario == "queue_recovery")
+    testQueueRecovery03();
+  else if (scenario == "source_report_privacy")
+    testSourceReportPrivacy();
+  else if (scenario == "progress_read_guard")
+    testProgressReadGuard15();
+  else if (scenario == "progress_chapter_tie")
+    testProgressChapterTie();
+  else if (scenario == "progress_conflict_write")
+    testProgressConflictWrite();
+  else if (scenario == "shared_stamp_recovery")
+    testSharedStampRecovery();
+  else if (scenario == "chapter_catalog_cache_guard")
+    testChapterCatalogCacheGuard();
+  else if (scenario == "startup_ref_read_budget")
+    testStartupRefReadBudget();
+  else if (scenario == "legacy_list_guard")
+    testLegacyListGuard();
+  else if (scenario == "download_identity_repair")
+    testDownloadIdentityRepair();
+  else if (scenario == "ref_marker_guard")
+    testRefMarkerGuard();
+  else if (scenario == "resume_marker_guard")
+    testResumeMarkerGuard();
+  else if (scenario == "page_marker_guard")
+    testPageMarkerGuard();
+  else if (scenario == "shutdown_displayed_progress")
+    testShutdownDisplayedProgress();
+  else if (scenario == "displayed_chapter_identity")
+    testDisplayedChapterIdentity();
+  else if (scenario == "presented_progress")
+    testPresentedProgress();
+  else if (scenario == "progress_retry_guard")
+    testProgressRetry15();
+  else if (scenario == "library_read_guard")
+    testLibraryReadGuard15();
+  else if (scenario == "alternate_read_guard")
+    testAlternateReadGuard03();
+  else if (scenario == "alternate_batch")
+    testAlternateBatch03();
   else if (scenario == "memory_covers")
     testMemoryPressureAndCovers();
   else if (scenario == "remanga")
@@ -2076,6 +3367,20 @@ int main(int argc, char **argv) {
     testReopenWrite();
   else if (scenario == "reopen_read")
     testReopenRead();
+  else if (scenario == "prediction_seed_heap")
+    testPredictionSeedHeap();
+  else if (scenario == "owned_page_index")
+    testOwnedPageIndex();
+  else if (scenario == "online_page_identity")
+    testOnlinePageIdentity();
+  else if (scenario == "online_prepare_heap_guard")
+    testOnlinePrepareHeapGuard();
+  else if (scenario == "online_index_heap_guard")
+    testOnlineIndexHeapGuard();
+  else if (scenario == "page_index_directory_compat")
+    testPageIndexDirectoryCompatibility();
+  else if (scenario == "page_index_strict_guard")
+    testPageIndexStrictGuard();
   else if (scenario == "disk_index")
     testDiskIndex();
   else if (scenario == "probeL_slow")
@@ -2092,6 +3397,8 @@ int main(int argc, char **argv) {
     testHttpTlsReuse();
   else if (scenario == "live_inmanga_prediction")
     liveInmangaPrediction();
+  else if (scenario == "search_transport_empty")
+    testSearchTransportEmpty();
   else if (scenario == "r08e1_switch")
     r08e1Switch();
   else if (scenario == "r08e1_live")

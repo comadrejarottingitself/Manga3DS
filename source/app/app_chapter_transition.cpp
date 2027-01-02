@@ -53,10 +53,21 @@ bool App::TransitionChapter15()
   const int oldPage = old ? old->GetPosition() : -1;
   const int oldCount = old ? old->GetPageCount() : 0;
 
+  // The APT hook can run during staging, parsing or VBlank. Do not
+  // continue decoding or publish the incoming frame after the app has
+  // suspended or begun closing. Keep the outgoing chapter until commit.
+  auto inactive = [&]() {
+    return ShouldAbortWork() || aptShouldClose() || !aptIsActive();
+  };
+  if (inactive()) {
+    if (!oldFile.empty()) MangaTransitionAbort15(oldFile, oldPage, oldCount, oldOnline);
+    return false;
+  }
+
   // MangaMenuTransition performs the same progress bookkeeping as the normal
   // menu path, but does not draw menus and does not drop an adopted transfer.
   const std::string target = MangaMenuTransition();
-  if (target.empty() || !old || !old->IsCbz()) {
+  if (inactive() || target.empty() || !old || !old->IsCbz()) {
     audit19::eventf("transition_failed", oldPage, "reason=target");
     if (!oldFile.empty()) MangaTransitionAbort15(oldFile, oldPage, oldCount, oldOnline);
     return false;
@@ -86,13 +97,22 @@ bool App::TransitionChapter15()
     MangaTransitionAbort15(oldFile, oldPage, oldCount, oldOnline);
     return false;
   }
+  auto rollback = [&]() {
+    next->SuspendFixedLayoutWorkers();
+    next->Close();
+    MangaTransitionAbort15(oldFile, oldPage, oldCount, oldOnline);
+    return false;
+  };
+  if (inactive()) return rollback();
   if (next->GetPageCount() > 0)
     next->Close();
+  if (inactive()) return rollback();
 
   const unsigned int sessionId = AllocateBookSessionId();
   next->SetOpenSessionId(sessionId);
   const u8 openErr = book_parser::Open(next);
   Book::CbzState *state = next->GetCbzState();
+  if (inactive()) return rollback();
   if (openErr != 0 || !state || state->page_count == 0) {
     audit19::eventf("transition_failed", oldPage,
                     "reason=parse err=%d", (int)openErr);
@@ -134,12 +154,15 @@ bool App::TransitionChapter15()
   const bool hasWorker = state->worker != nullptr;
   bool canceled = false;
   bool prepared = false;
+  if (inactive()) return rollback();
   if (virtualTarget && hasWorker) {
     state->requested = page;
     PumpCbzPreloadWorker(state, page);
     const u64 waitStart = osGetTime();
     for (;;) {
+      if (inactive()) { canceled = true; break; }
       PumpCbzPreloadWorker(state, page);
+      if (inactive()) { canceled = true; break; }
       if (IncomingPageReady(*state, page)) {
         prepared = true;
         break;
@@ -150,7 +173,7 @@ bool App::TransitionChapter15()
         audit19::eventf("transition_failed", page, "reason=preload_timeout");
         break;
       }
-      if (!aptMainLoop()) {
+      if (inactive() || !aptMainLoop() || inactive()) {
         canceled = true;
         break;
       }
@@ -160,6 +183,7 @@ bool App::TransitionChapter15()
         audit19::eventf("transition_cancel", page, "reason=user_b");
         break;
       }
+      if (inactive()) { canceled = true; break; }
       gspWaitForVBlank();
     }
   } else {
@@ -170,19 +194,30 @@ bool App::TransitionChapter15()
     prepared = CbzPreviewCacheValid(state->current_preview, page) ||
                CbzBitmapCacheValid(state->current_interactive, page,
                                    state->viewport.zoom_index);
+    if(state->dual_screen_active && state->current_source.page==page &&
+       !state->current_source.bitmap.pixels.empty()) prepared=true;
     if (state->failed_page == page)
       prepared = false;
   }
   const u64 preloadDone = osGetTime();
-  if (!prepared) {
+  if (inactive()) { canceled = true; prepared = false; }
+  // A parsed local multi-page chapter with a permanently damaged entry
+  // must still be enterable: its error screen offers page navigation. Do
+  // not silently skip the damaged page or leave the reader stuck forever in
+  // the previous chapter. Network, memory, cancellation and unusable archive
+  // failures still roll back; a single damaged page remains a failed open.
+  const bool damagedEntry = !prepared && !canceled && !virtualTarget &&
+      state->page_count > 1 && state->failed_page == page &&
+      state->permanent_failed_page == page;
+  if (!prepared && !damagedEntry) {
     if (!canceled)
       audit19::eventf("transition_failed", page, "reason=preload_failed failed=%d",
                       state->failed_page);
-    next->SuspendFixedLayoutWorkers();
-    next->Close();
-    MangaTransitionAbort15(oldFile, oldPage, oldCount, oldOnline);
-    return false;
+    return rollback();
   }
+  if (damagedEntry)
+    audit19::eventf("transition_damaged_entry", page, "dir=%d pages=%d", dir,
+                    (int)state->page_count);
   audit19::eventf("transition_prepare", page,
                   "dir=%d parsed=1 worker=%d virtual=%d parse_ms=%llu preload_ms=%llu pages=%d zoom=%d",
                   dir, hasWorker ? 1 : 0, virtualTarget ? 1 : 0,
@@ -190,9 +225,11 @@ bool App::TransitionChapter15()
                   (unsigned long long)(preloadDone - parseDone),
                   (int)state->page_count, state->viewport.zoom_index);
 
-  // First incoming page is resident. Close the outgoing chapter and swap
+  // Incoming page is resident or has a recoverable local error screen.
+  // Close the outgoing chapter and swap
   // atomically; the presentation itself happens in the framing main loop.
   const u64 releaseStart = osGetTime();
+  if (inactive()) return rollback();
   CloseBook();
   SetSelectedBook(next);
   SetCurrentBook(next);
@@ -201,8 +238,19 @@ bool App::TransitionChapter15()
   next->SetLastOpenedTime((uint32_t)time(NULL));
   const u64 releaseDone = osGetTime();
 
+  // CloseBook has crossed the commit boundary. Keep the selected book
+  // and adopted chapter consistent even if suspend/exit arrives during
+  // release. Resume will mark the reader dirty; never paint while inactive.
+  if (inactive()) {
+    MangaOpenResult(0, target);
+    return true;
+  }
   ShowCurrentBookView();
   const u64 drawStart = osGetTime();
+  if (inactive()) {
+    MangaOpenResult(0, target);
+    return true;
+  }
   book_nav::DrawPage(next, ts.get());
   const u64 drawn = osGetTime();
   MangaOpenResult(0, target);

@@ -149,7 +149,7 @@ inline vector<string> SplitFields(const string &line) {
   string cur;
   for (size_t i = 0; i < line.size(); ++i) {
     const char c = line[i];
-    if (c == '\t') { out.push_back(cur); cur.clear(); continue; }
+    if (c == '\t') { out.push_back(std::move(cur)); cur.clear(); if(out.size()==7)return out; continue; }
     if (c == '\\' && i + 1 < line.size()) {
       const char n = line[++i];
       if (n == 't') cur += '\t';
@@ -160,7 +160,7 @@ inline vector<string> SplitFields(const string &line) {
     }
     cur += c;
   }
-  out.push_back(cur);
+  out.push_back(std::move(cur));
   return out;
 }
 
@@ -187,7 +187,9 @@ inline string SerializeLibrary(const Library &lib) {
 inline bool ParseLibrary(const string &text, Library &lib, vector<string> *skipped = nullptr) {
   lib = Library();
   if (skipped) skipped->clear();
-  size_t at = 0;
+  size_t at = 0, skippedBytes=0;
+  const auto reject=[&](){lib=Library();if(skipped)skipped->clear();return false;};
+  const auto skip=[&](const string&line){if(!skipped)return true;if(skipped->size()>=1024||line.size()>256u*1024u-skippedBytes)return false;skippedBytes+=line.size();skipped->push_back(line);return true;};
   bool header = false;
   int recovered = 0;
   string recoveredLastId;
@@ -203,13 +205,16 @@ inline bool ParseLibrary(const string &text, Library &lib, vector<string> *skipp
   while (at < text.size()) {
     size_t end = text.find('\n', at);
     if (end == string::npos) end = text.size();
+    // Refuse the entire abnormal file, rather than allocate unbounded fields
+    // or silently return a partially parsed library. Migration preserves it.
+    if(end-at>16u*1024u)return reject();
     string line = text.substr(at, end - at);
     at = end + 1;
     if (!line.empty() && line.back() == '\r') line.pop_back();
     if (line.empty()) continue;
     auto f = SplitFields(line);
     if (!header) {
-      if (f.size() < 2 || f[0] != "M3LIB" || f[1] != "2") return false;
+      if (f.size() < 2 || f[0] != "M3LIB" || f[1] != "2") return reject();
       header = true;
       continue;
     }
@@ -230,7 +235,7 @@ inline bool ParseLibrary(const string &text, Library &lib, vector<string> *skipp
       lib.works[w.id] = w;
     } else if (f[0] == "R" && f.size() >= 6) {
       const string wid = f[1].empty() ? recoveredLastId : f[1];
-      if (wid.empty()) { if (skipped) skipped->push_back(line); continue; }
+      if (wid.empty()) { if(!skip(line))return reject(); continue; }
       Work &w = placeholder(wid);
       Ref r;
       r.provider = f[2].empty() ? 0 : f[2][0];
@@ -244,26 +249,26 @@ inline bool ParseLibrary(const string &text, Library &lib, vector<string> *skipp
       }
     } else if (f[0] == "H" && f.size() >= 3) {
       const string wid = f[1].empty() ? recoveredLastId : f[1];
-      if (wid.empty()) { if (skipped) skipped->push_back(line); continue; }
+      if (wid.empty()) { if(!skip(line))return reject(); continue; }
       Work &w = placeholder(wid);
       if (std::find(w.history.begin(), w.history.end(), f[2]) == w.history.end())
         w.history.push_back(f[2]);
     } else if (f[0] == "F" && f.size() >= 3) {
       const string wid = f[1].empty() ? recoveredLastId : f[1];
-      if (wid.empty()) { if (skipped) skipped->push_back(line); continue; }
+      if (wid.empty()) { if(!skip(line))return reject(); continue; }
       Work &w = placeholder(wid);
       if (std::find(w.favorites.begin(), w.favorites.end(), f[2]) == w.favorites.end())
         w.favorites.push_back(f[2]);
     } else if (f[0] == "D" && f.size() >= 3) {
       const string wid = f[1].empty() ? recoveredLastId : f[1];
-      if (wid.empty()) { if (skipped) skipped->push_back(line); continue; }
+      if (wid.empty()) { if(!skip(line))return reject(); continue; }
       Work &w = placeholder(wid);
       if (std::find(w.downloads.begin(), w.downloads.end(), f[2]) == w.downloads.end()) {
         w.downloads.push_back(f[2]);
         w.downloadUrls.push_back(f.size() > 3 ? f[3] : string());
       }
     } else {
-      if (skipped) skipped->push_back(line);
+      if(!skip(line))return reject();
     }
   }
   return header;

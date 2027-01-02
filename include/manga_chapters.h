@@ -300,15 +300,13 @@ inline Match Compare(const Key &a, const Key &b) {
 // Unique exact equivalence only. Returns index, -1 none, -2 ambiguous.
 inline int FindEquivalent(const vector<Key> &known, const Key &target) {
   if (target.kind == Kind::Unknown) return -1;
-  int same = 0, ambiguous = 0;
-  for (size_t i = 0; i < known.size(); ++i) {
-    const Match m = Compare(known[i], target);
-    if (m == Match::Same) { ++same; if (same > 1) return -2; }
-    else if (m == Match::Ambiguous) ++ambiguous;
+  int found=-1;bool ambiguous=false;
+  for(size_t i=0;i<known.size();++i){
+    const Match m=Compare(known[i],target);
+    if(m==Match::Same){if(found>=0)return -2;found=(int)i;}
+    else if(m==Match::Ambiguous)ambiguous=true;
   }
-  if (same == 1) return ambiguous > 0 ? -2 : (int)(std::find_if(known.begin(), known.end(),
-      [&](const Key &k) { return Compare(k, target) == Match::Same; }) - known.begin());
-  return ambiguous > 0 ? -2 : -1;
+  return ambiguous?-2:found;
 }
 
 } // namespace chap

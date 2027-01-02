@@ -110,6 +110,7 @@ public:
 private:
   App *app;
   bool write_pending;
+  bool write_blocked_; // read unavailable: never overwrite the existing SD snapshot
   // Main file was invalid and the backup was loaded instead.
   bool main_corrupt_;
   // Neither copy was readable: the next write first moves the damaged

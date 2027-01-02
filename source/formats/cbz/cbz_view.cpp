@@ -46,7 +46,8 @@ inline bool CbzSourceRenderable(const Book::CbzState::PageBitmap &page_bitmap,
   // A successful memory fallback is the best available source for the request.
   // Keep it resident rather than retrying the same decode or duplicating it.
   if (page_bitmap.zoom_index >= zoom_index ||
-      page_bitmap.requested_zoom_index >= zoom_index)
+      page_bitmap.requested_zoom_index >= zoom_index ||
+      page_bitmap.retained_zoom_index >= zoom_index)
     return true;
   if (page_bitmap.original_width <= 0 || page_bitmap.original_height <= 0 ||
       target_width <= 0 || target_height <= 0)
@@ -142,6 +143,7 @@ void ResetCbzPageBitmap(Book::CbzState::PageBitmap *page_bitmap) {
   page_bitmap->page = -1;
   page_bitmap->zoom_index = -1;
   page_bitmap->requested_zoom_index = -1;
+  page_bitmap->retained_zoom_index = -1;
   page_bitmap->original_width = 0;
   page_bitmap->original_height = 0;
   page_bitmap->bitmap.width = 0;
@@ -155,16 +157,20 @@ bool DecodeCbzPageImageWithFallback(const std::vector<unsigned char> &bytes,
                                     CbzDecodedPage *decoded,
                                     int *used_zoom_index,
                                     fz_context **decode_context,
-                                    const raster_image::Rgb8Sink *sink = NULL, bool online_page = false) {
+                                    const raster_image::Rgb8Sink *sink = NULL, bool online_page = false,
+                                    const unsigned char *raw=nullptr,size_t raw_size=0) {
   if (!decoded)
     return false;
   for (int try_zoom = preferred_zoom_index; try_zoom >= 0; --try_zoom) {
-    if (DecodeCbzPageImageWithContext(bytes, try_zoom, target_width, target_height,
-                                      decoded, decode_context, sink, online_page)) {
+    const bool ok=raw?DecodeCbzPageImageFromMemoryWithContext(raw,raw_size,try_zoom,target_width,target_height,decoded,decode_context,sink,online_page):
+                      DecodeCbzPageImageWithContext(bytes, try_zoom, target_width, target_height,
+                                      decoded, decode_context, sink, online_page);
+    if (ok) {
       if (used_zoom_index)
         *used_zoom_index = try_zoom;
       return true;
     }
+    if (!CbzDecodeCanRetryLowerZoom()) break;
   }
   if (used_zoom_index)
     *used_zoom_index = -1;
@@ -178,6 +184,8 @@ void DrawCbzLoadFailure(Book *book, Text *ts, int page_index,
 
   ScopedTextRenderState saved_state(ts);
   ts->SetStyle(TEXT_STYLE_BROWSER);
+  // Temporary night palette; preserve reader settings and DjVu behavior.
+  if (!djvu) ts->SetColorMode(1);
   ts->margin.bottom = 0;
 
   ts->SetScreen(ts->screenleft);
@@ -190,17 +198,17 @@ void DrawCbzLoadFailure(Book *book, Text *ts, int page_index,
   ts->PrintString(page_msg);
 
   ts->SetScreen(ts->screenright);
-  if (!book->DrawBottomGradientBackground())
+  if (!djvu || !book->DrawBottomGradientBackground())
     ts->ClearScreen();
   else
     ts->MarkScreenDirty(ts->screenright);
   ts->SetPen(12, 28);
   ts->PrintString(m3::readercopy::Current(!djvu,"image decode failed"));
   ts->SetPen(12, 48);
-  ts->PrintString(m3::readercopy::Current(!djvu,"use L/R or B to leave"));
+  ts->PrintString(djvu ? "use L/R or B to leave" : m3::readercopy::Current(true,"Change page or return to library"));
   if (!reason.empty()) {
     ts->SetPen(12, 72);
-    ts->PrintString(m3::readercopy::Current(!djvu,reason.c_str()));
+    ts->PrintString(m3::readercopy::CurrentError(!djvu,reason.c_str()));
   }
 }
 
@@ -330,11 +338,18 @@ bool PromoteCbzAdjacentSlotIfMatching(Book::CbzState *cbz_state,
   return true;
 }
 
+static bool CbzForegroundCancelled(){
+#ifdef __3DS__
+  if(!aptMainLoop())return true;
+  hidScanInput();return (hidKeysDown()&KEY_B)!=0;
+#else
+  return false;
+#endif
+}
+
 bool EnsureCbzSourceLoaded(Book::CbzState *cbz_state, int page_index,
                            int zoom_index, Text *gpu_text = NULL) {
   if (!cbz_state || page_index < 0 || page_index >= (int)cbz_state->entries.size())
-    return false;
-  if (cbz_state->failed_page == page_index)
     return false;
   const int sample_floor =
       manga_reader::options().floorIndex(cbz_state->wide_top_screen);
@@ -343,6 +358,12 @@ bool EnsureCbzSourceLoaded(Book::CbzState *cbz_state, int page_index,
                   &decode_target_w, &decode_target_h);
   if (CbzSourceValid(cbz_state->current_source, page_index, zoom_index,
                      decode_target_w, decode_target_h)) {
+    if (cbz_state->failed_page == page_index) {
+      cbz_state->failed_page = -1;
+      cbz_state->permanent_failed_page = -1;
+      cbz_state->logged_failed_page = -1;
+      cbz_state->last_error.clear();
+    }
     if (zoom_index > cbz_state->current_source.zoom_index) {
       const CbzBitmap &bitmap = cbz_state->current_source.bitmap;
       fixed_perf::Record(&cbz_state->entries, page_index, zoom_index,
@@ -352,6 +373,37 @@ bool EnsureCbzSourceLoaded(Book::CbzState *cbz_state, int page_index,
     }
     return true;
   }
+  if (cbz_state->failed_page == page_index)
+    return false;
+  // A GPU-only retained raster is sufficient when its same-page preview is
+  // already valid. Do not retry the same failed zoom every draw.
+  if (cbz_state->current_source.retained_zoom_index >= zoom_index &&
+      CbzSourceRenderable(cbz_state->current_source, page_index, zoom_index,
+                          decode_target_w, decode_target_h) &&
+      CbzPreviewCacheValid(cbz_state->current_preview, page_index))
+    return true;
+
+  const auto preserve_failed_zoom = [&](const char *reason) {
+    auto &source = cbz_state->current_source;
+    // Never mislabel another page as the requested one. Keep a usable
+    // same-page raster only after a denser request fails completely.
+    if (cbz_state->djvu || source.page != page_index || source.zoom_index < 0 ||
+        zoom_index <= source.zoom_index || zoom_index <= source.requested_zoom_index ||
+        !CbzSourceRenderable(source, page_index, source.zoom_index,
+                             decode_target_w, decode_target_h) ||
+        (source.bitmap.pixels.empty() &&
+         !CbzPreviewCacheValid(cbz_state->current_preview, page_index)))
+      return false;
+    source.retained_zoom_index = zoom_index;
+    cbz_state->failed_page = -1;
+    cbz_state->permanent_failed_page = -1;
+    cbz_state->logged_failed_page = -1;
+    cbz_state->last_error.clear();
+    audit19::readerLog("r09_zoom_retained", page_index, "zoom=%d reason=%s",
+                       zoom_index, reason ? reason : "");
+    return true;
+  };
+
   // R09-OPT-FINAL: in Dual Screen a promoted prefetch/retained bitmap is
   // already a complete match for the requested zoom. Skip the decode.
   if (cbz_state->dual_screen_active &&
@@ -369,9 +421,9 @@ bool EnsureCbzSourceLoaded(Book::CbzState *cbz_state, int page_index,
   }
   fixed_perf::Timer perf_read(&cbz_state->entries, page_index, zoom_index, "cbz.read_zip");
   std::vector<unsigned char> archive_bytes;
-  manga_online::SharedBytes online_bytes;
+  manga_online::EncodedBytes online_bytes;
   const bool online = manga_online::IsVirtual(cbz_state->archive_path);
-  bool read_ok = true;
+  bool read_ok = true, read_cancelled = false;
   // DjVu pages are decoded from the open document, not read from an archive.
   if (!cbz_state->djvu) {
     const auto &entry=cbz_state->entries[(size_t)page_index];
@@ -380,28 +432,39 @@ bool EnsureCbzSourceLoaded(Book::CbzState *cbz_state, int page_index,
       // releases its borrowed input before returning. Pin the immutable cache
       // payload until then rather than allocating and copying it again.
       // Keep at most one idle HTTPS connection per synchronous chapter.
-      if (!cbz_state->sync_online_connection) {
+      if (!cbz_state->sync_online_connection)
         cbz_state->sync_online_connection=new(std::nothrow) manga_online::Connection;
-        if (cbz_state->sync_online_connection)
-          cbz_state->sync_online_connection->singleIdle=true;
-      }
-      read_ok=manga_online::ReadShared(entry,&online_bytes,
-          format_limits::kMaxCbzPageEntryBytes,nullptr,
-          cbz_state->sync_online_connection) && online_bytes;
+      // If the tiny chapter-owned allocation fails, the one-shot transport
+      // still has a cancel hook. Never turn low memory into an uncancellable wait.
+      manga_online::Connection fallback;
+      auto* transport=cbz_state->sync_online_connection?cbz_state->sync_online_connection:&fallback;
+      transport->singleIdle=true;
+      transport->mainCancel=&CbzForegroundCancelled;
+      read_ok=manga_online::ReadEncoded(entry,&online_bytes,
+          format_limits::kMaxCbzPageEntryBytes,nullptr,transport) && online_bytes;
+      read_cancelled=transport->wasCancelled;
     } else {
       read_ok=cbz_state->archive_reader.Read(cbz_state->archive_path,entry,
-          &archive_bytes,format_limits::kMaxCbzPageEntryBytes);
+          &archive_bytes,format_limits::SafeLocalCbzEntryBytes(cbz_state->is_new_3ds));
     }
   }
   if (!read_ok) {
     perf_read.End(0);
-    cbz_state->last_error = online ? "Network or decode failed" : GetLastCbzArchiveError();
+    const char *reason = online ? (read_cancelled?"Page request cancelled":"Network or decode failed") : GetLastCbzArchiveError();
+    if (preserve_failed_zoom(reason)) return true;
+    cbz_state->last_error = reason;
     cbz_state->failed_page = page_index;
+    cbz_state->permanent_failed_page =
+        !online && (cbz_state->last_error == "zip entry CRC mismatch" ||
+                    cbz_state->last_error == "zip entry rejected by size limits")
+            ? page_index : -1;
     return false;
   }
-  const auto &bytes=online_bytes?*online_bytes:archive_bytes;
+  const auto &bytes=online_bytes.vec?*online_bytes.vec:archive_bytes;
+  const unsigned char* raw=online_bytes.text?online_bytes.data():nullptr;
+  const size_t encoded_size=online?online_bytes.size():archive_bytes.size();
 
-  perf_read.End(1, bytes.size());
+  perf_read.End(1, encoded_size);
   fixed_perf::Timer perf_decode(&cbz_state->entries, page_index, zoom_index, "cbz.decode");
   CbzDecodedPage decoded;
   int used_zoom_index = -1;
@@ -409,7 +472,8 @@ bool EnsureCbzSourceLoaded(Book::CbzState *cbz_state, int page_index,
   fixed_layout_gpu::DecodedUpload upload(gpu_text, cbz_state->current_source.generation + 1,
       make_preview ? cbz_state->target_bottom_width - 2 * fixed_layout_preview::kPadding : 0,
       make_preview ? cbz_state->target_bottom_height - 2 * fixed_layout_preview::kPadding : 0,
-      &cbz_state->current_source.gpu);
+      cbz_state->current_source.page == page_index
+          ? nullptr : &cbz_state->current_source.gpu);
   const auto sink = upload.Sink();
   // The profile sets the minimum sample density independently of display zoom.
   const auto &quality=manga_reader::options();
@@ -429,7 +493,7 @@ bool EnsureCbzSourceLoaded(Book::CbzState *cbz_state, int page_index,
                 &decoded, &used_zoom_index,
                 &cbz_state->decode_context,
                 gpu_text && !cbz_state->offline_cache_mode && !manga_online::IsVirtual(cbz_state->archive_path) && debug_runtime::ForceSynchronousCbzDecode() ? &sink
-                                                                       : NULL, manga_online::IsVirtual(cbz_state->archive_path));
+                                                                       : NULL, manga_online::IsVirtual(cbz_state->archive_path),raw,encoded_size);
   if (audit19::logging23()) {
     const u64 decode_ms = decode_started_ms && osGetTime() >= decode_started_ms
                               ? osGetTime() - decode_started_ms : 0;
@@ -441,15 +505,38 @@ bool EnsureCbzSourceLoaded(Book::CbzState *cbz_state, int page_index,
                        decode_target_w, decode_target_h, decode_zoom_index);
   }
   if (!decoded_ok) {
-    perf_decode.End(0, bytes.size());
-    cbz_state->last_error = cbz_state->djvu ? cbz_state->djvu->LastError()
+    perf_decode.End(0, encoded_size);
+    const char *reason = cbz_state->djvu ? cbz_state->djvu->LastError()
                                             : GetLastCbzDecodeError();
+    if (preserve_failed_zoom(reason)) return true;
+    cbz_state->last_error = reason;
     cbz_state->failed_page = page_index;
+    cbz_state->permanent_failed_page =
+        !online && !cbz_state->djvu && !CbzDecodeCanRetryLowerZoom()
+            ? page_index : -1;
     return false;
   }
 
+  // If a denser request succeeds only at a coarser density than the
+  // same-page image already resident, do not replace good samples with worse
+  // ones. A same-page GPU upload uses an independent texture, so this also
+  // leaves the previous GPU raster intact.
+  const auto &prior = cbz_state->current_source;
+  const auto &candidate = decoded.source_bitmap;
+  if (used_zoom_index < decode_zoom_index &&
+      prior.original_width == decoded.original_width &&
+      prior.original_height == decoded.original_height &&
+      prior.bitmap.width >= candidate.width &&
+      prior.bitmap.height >= candidate.height &&
+      (prior.bitmap.width > candidate.width ||
+       prior.bitmap.height > candidate.height) &&
+      preserve_failed_zoom("lower-density fallback")) {
+    perf_decode.End(1, encoded_size, candidate.width, candidate.height);
+    return true;
+  }
+
   // No borrowed image references remain after the synchronous decoder.
-  const size_t compressed_bytes=bytes.size();
+  const size_t compressed_bytes=encoded_size;
   online_bytes.reset();
   std::vector<unsigned char>().swap(archive_bytes);
   if(ink && !decoded.source_bitmap.pixels.empty()) {
@@ -458,6 +545,7 @@ bool EnsureCbzSourceLoaded(Book::CbzState *cbz_state, int page_index,
   }
   perf_decode.End(1, compressed_bytes, decoded.source_bitmap.width, decoded.source_bitmap.height);
   cbz_state->failed_page = -1;
+  cbz_state->permanent_failed_page = -1;
   cbz_state->logged_failed_page = -1;
   cbz_state->last_error.clear();
   ResetCbzPageBitmap(&cbz_state->current_source);
@@ -1009,6 +1097,13 @@ void DrawBookViewLoading(Text *ts, Book::CbzState *s, u16 *screen,
 
 void DrawBookViewError(Text *ts, u16 *screen, int page, int count,
                        const std::string &reason) {
+  // A corrupt/unavailable page must not flash a white screen at night.
+  // Restore the reader palette immediately so a valid partner page and HUD
+  // still use the selected theme.
+  ScopedTextRenderState saved(ts);
+  ts->SetStyle(TEXT_STYLE_BROWSER);
+  ts->SetColorMode(1);
+  ts->margin.bottom=0;
   char message[96];
   snprintf(message, sizeof(message), m3::readercopy::Current(true,"Page error %d / %d"), page + 1, count);
   ts->SetScreen(screen);
@@ -1017,11 +1112,7 @@ void DrawBookViewError(Text *ts, u16 *screen, int page, int count,
   ts->PrintString(message);
   if (!reason.empty()) {
     ts->SetPen(14, 46);
-    const char *translated=m3::readercopy::Current(true,reason.c_str());
-    // Known translations fit the screen; the unknown diagnostic retains the
-    // old raw detail and length cap. Never truncate a translated UTF-8 token.
-    if(translated==reason.c_str())ts->PrintString(reason.substr(0,60).c_str());
-    else ts->PrintString(translated);
+    ts->PrintString(m3::readercopy::CurrentError(true,reason.c_str()));
   }
 }
 
@@ -1290,6 +1381,8 @@ void DrawCbzBookView(Book *book, Text *ts, Book::CbzState *s, int page_index) {
   const bool top_drawn = BlitBookViewPage(
       ts, ts->screenleft, s->target_top_width, s->target_top_height, top_cache,
       top_source);
+  const bool top_permanent_error = !top_drawn &&
+      s->failed_page == pair.first && s->permanent_failed_page == pair.first;
   if (!top_drawn) {
     if (s->failed_page == pair.first)
       DrawBookViewError(ts, ts->screenleft, pair.first, (int)s->page_count,
@@ -1355,6 +1448,13 @@ void DrawCbzBookView(Book *book, Text *ts, Book::CbzState *s, int page_index) {
       s->bookview_wait_ms = 0;
     }
   }
+
+  // Report only the top page actually presented; pair navigation now uses
+  // the same chapter-edge contract as Normal and Landscape.
+  m3::passage15().zoom=s->viewport.zoom_index;
+  if(top_drawn)m3::shown12().shown(book->GetFileName(),pair.first,s->page_count,true);
+  else if(top_permanent_error)
+    m3::shown12().shown(book->GetFileName(),pair.first,s->page_count,false);
 
   // Keep one speculative job running for the next pair.
   if (s->worker)
@@ -1444,6 +1544,19 @@ void Book::DrawCurrentCbzView(Text *ts) {
     if(!retain)InitCbzWorker(cbz_state);
   }
 
+  // The initial landscape/portrait target change above intentionally resets
+  // the viewport to fit. Apply a per-manga initial zoom only AFTER that reset
+  // and only on the actual first reader draw (never in background parsing).
+  auto &workOptions=manga_reader::options();
+  if(!cbz_state->djvu && workOptions.workZoom>=0){
+    const int requested=workOptions.workZoom;workOptions.workZoom=-1;
+    const bool paired=workOptions.book_view&&!orientation_utils::IsLandscape(GetOrientation());
+    // Book View has no zoom control and always displays complete page pairs.
+    cbz_state->viewport.zoom_index=paired?pdf_view_utils::DefaultZoomIndex():std::min(cbz_state->viewport.max_zoom_index,std::max(2,requested));
+    ResetCbzViewport();
+    audit19::readerLog("work_zoom_applied",GetPosition(),"requested=%d zoom=%d",requested,cbz_state->viewport.zoom_index);
+  }
+
   if(m3::passage15().restoreZoom>=0 && GetFileName() && m3::shown12().file==GetFileName()){
     cbz_state->viewport.zoom_index=std::min(m3::passage15().restoreZoom,cbz_state->viewport.max_zoom_index);
     m3::passage15().restoreZoom=-1;
@@ -1504,6 +1617,7 @@ void Book::DrawCurrentCbzView(Text *ts) {
   }
   if(cbz_state->draw_target13!=page_index){
     cbz_state->draw_target13=page_index;cbz_state->draw_pending13=true;
+    audit19::readerLog("work_zoom_draw",page_index,"zoom=%d rtl=%d",cbz_state->viewport.zoom_index,manga_reader::options().rtl()?1:0);
     TraceCbzDraw13(page_index,false);
   }
   fixed_perf::BeginView(&cbz_state->entries, "CBZ", GetFileName(), page_index,
@@ -1548,6 +1662,14 @@ void Book::DrawCurrentCbzView(Text *ts) {
     }
     DrawCbzLoadFailure(this, ts, page_index, cbz_state->last_error,
                        cbz_state->djvu != NULL);
+    // The permanent local error card is a presented navigation position,
+    // not a successfully rendered image. This lets L/R cross a damaged
+    // chapter endpoint without overwriting the last valid saved page.
+    if (cbz_state->failed_page == page_index &&
+        cbz_state->permanent_failed_page == page_index) {
+      m3::passage15().zoom = cbz_state->viewport.zoom_index;
+      m3::shown12().shown(GetFileName(), page_index, cbz_state->page_count, false);
+    }
     return;
   }
 
@@ -1714,7 +1836,7 @@ void Book::ResetCbzViewport() {
   if (!IsCbz() || !cbz_state)
     return;
   const fixed_layout_viewport_utils::PageTurnDirection direction =
-      (GetPrefs() && GetPrefs()->fixed_layout_rtl)
+      (cbz_state->djvu ? (GetPrefs() && GetPrefs()->fixed_layout_rtl) : manga_reader::options().rtl())
           ? fixed_layout_viewport_utils::PAGE_TURN_RIGHT_TO_LEFT
           : fixed_layout_viewport_utils::PAGE_TURN_LEFT_TO_RIGHT;
   const fixed_layout_viewport_utils::ViewportCenter center =
@@ -1737,6 +1859,7 @@ bool Book::ChangeCbzZoom(int delta) {
 
   cbz_state->opening15=false;
   const int old=cbz_state->viewport.zoom_index;
+  cbz_state->current_source.retained_zoom_index = -1;
   cbz_state->viewport.zoom_index = next;
   if (audit19::logging23())
     cbz_state->zoom_request_ms = osGetTime();

@@ -38,6 +38,7 @@
 #endif
 #include "settings/prefs.h"
 #include "manga_reader_options.h"
+#include "shared/browser_exit_policy.h"
 #include "manga_motion.h"
 #ifdef __3DS__
 #include "manga_audit19.h"
@@ -104,16 +105,22 @@ int MainLoopController::RunMainLoop()
   int heap_log_countdown = 0;
   int lifecycle_log_budget = 32;
 #endif
-  auto handle_lifecycle_pause = [&]() -> bool {
-    boot_trace::FlushAptHooks();
-    if (app_.IsAppletExitRequested())
+  // Distinguish a paused frame from an exit. A false boolean used to mean
+  // both "continue drawing" and "quit", allowing GSP/HID/cache work after
+  // the close signal at one of the frame checkpoints.
+  enum class LifecycleFrame { Run, Pause, Quit };
+  auto quit_requested = [&]() -> bool {
+    if (app_.IsAppletExitRequested() || aptShouldClose())
     {
       boot_trace::Boot("main loop exit requested");
       app_.SetMode(AppMode::Quit);
-      return false;
     }
-    if (app_.GetMode() == AppMode::Quit)
-      return false;
+    return app_.GetMode() == AppMode::Quit;
+  };
+  auto handle_lifecycle_pause = [&]() -> LifecycleFrame {
+    boot_trace::FlushAptHooks();
+    if (quit_requested())
+      return LifecycleFrame::Quit;
     if (app_.IsAppletSuspended() || !aptIsActive())
     {
       boot_trace::Boot("main loop suspend begin");
@@ -131,11 +138,21 @@ int MainLoopController::RunMainLoop()
       app_.HandleAppletSuspend();
       boot_trace::Boot("main loop suspend handled");
       svcSleepThread(1000000LL); // 1ms yield: aptMainLoop() may return briefly while HOME transitions
-      return true;
+      return LifecycleFrame::Pause;
     }
     app_.HandleAppletResume();
     boot_trace::FlushAptHooks();
-    return false;
+    return quit_requested() ? LifecycleFrame::Quit : LifecycleFrame::Run;
+  };
+
+  // The reader can enter suspension from inside a decode, input handler
+  // or chapter transition. Recheck before any follow-on work, without
+  // paying for the full resume handler during ordinary active frames.
+  auto post_work_lifecycle = [&]() -> LifecycleFrame {
+    if (quit_requested()) return LifecycleFrame::Quit;
+    if (app_.IsAppletSuspended() || !aptIsActive())
+      return handle_lifecycle_pause();
+    return LifecycleFrame::Run;
   };
 
   // Restore dimmed or switched-off screens on this thread before
@@ -160,8 +177,11 @@ int MainLoopController::RunMainLoop()
     // Main loop runs until aptMainLoop returns false (app exit). Handle APT
     // suspend before touching GSP/HID so HOME transitions do not run another
     // frame of graphics/input work after the hook requests suspension.
-    if (handle_lifecycle_pause())
-      continue;
+    {
+      const auto lifecycle = handle_lifecycle_pause();
+      if (lifecycle == LifecycleFrame::Quit) return 0;
+      if (lifecycle == LifecycleFrame::Pause) continue;
+    }
 
 #ifdef DSLIBRIS_DEBUG
     if (lifecycle_log_budget > 0)
@@ -223,8 +243,11 @@ int MainLoopController::RunMainLoop()
       lifecycle_log_budget--;
     }
 #endif
-    if (handle_lifecycle_pause())
-      continue;
+    {
+      const auto lifecycle = handle_lifecycle_pause();
+      if (lifecycle == LifecycleFrame::Quit) return 0;
+      if (lifecycle == LifecycleFrame::Pause) continue;
+    }
 
 #ifdef DSLIBRIS_DEBUG
     if (lifecycle_log_budget > 0)
@@ -256,8 +279,11 @@ int MainLoopController::RunMainLoop()
       lifecycle_log_budget--;
     }
 #endif
-    if (handle_lifecycle_pause())
-      continue;
+    {
+      const auto lifecycle = handle_lifecycle_pause();
+      if (lifecycle == LifecycleFrame::Quit) return 0;
+      if (lifecycle == LifecycleFrame::Pause) continue;
+    }
 
     // A pending notice (SD card, release notes) holds the boot reopen until it is closed.
     if (app_.HasPendingBootReopen() && !notice_queue::HasPending())
@@ -290,6 +316,11 @@ int MainLoopController::RunMainLoop()
       PERF_TURN_SCOPE(kPump);
       perf_pumped = app_.PumpReaderPageCache(input);
     }
+    {
+      const auto lifecycle = post_work_lifecycle();
+      if (lifecycle == LifecycleFrame::Quit) return 0;
+      if (lifecycle == LifecycleFrame::Pause) continue;
+    }
     if(perf_pumped) {
       app_.PresentIfDirty();
 #ifdef DSLIBRIS_PERF_TURN
@@ -303,19 +334,39 @@ int MainLoopController::RunMainLoop()
       {
         PERF_TURN_SCOPE(kHandle);
         app_.HandleEventInBook(input);
+        {
+          const auto lifecycle = post_work_lifecycle();
+          if (lifecycle == LifecycleFrame::Quit) return 0;
+          if (lifecycle == LifecycleFrame::Pause) continue;
+        }
 #ifdef __3DS__
         extern int MangaTick15();
         if(app_.GetMode()==AppMode::Book){
           int transition=MangaTick15();
+          if (quit_requested()) return 0;
           if(transition>0){
+            // The chapter transaction owns rollback if suspension was
+            // signalled during MangaTick15 after its target was prepared.
             bool switched=app_.TransitionChapter15();
+            const auto lifecycle = post_work_lifecycle();
+            if (lifecycle == LifecycleFrame::Quit) return 0;
+            if (lifecycle == LifecycleFrame::Pause) continue;
             if(!switched && app_.GetCurrentBook())
               app_.GetCurrentBook()->DrawCurrentCbzView(app_.ts.get());
-          }else if(transition<0 && app_.GetCurrentBook()){
-            app_.GetCurrentBook()->DrawCurrentCbzView(app_.ts.get());
+          }else{
+            const auto lifecycle = post_work_lifecycle();
+            if (lifecycle == LifecycleFrame::Quit) return 0;
+            if (lifecycle == LifecycleFrame::Pause) continue;
+            if (transition<0 && app_.GetCurrentBook())
+              app_.GetCurrentBook()->DrawCurrentCbzView(app_.ts.get());
           }
         }
 #endif
+      }
+      {
+        const auto lifecycle = post_work_lifecycle();
+        if (lifecycle == LifecycleFrame::Quit) return 0;
+        if (lifecycle == LifecycleFrame::Pause) continue;
       }
       // Present the page and its HUD together. Painting the HUD first marks
       // the retained preview dirty before each pan and then gets erased by it.
@@ -333,6 +384,8 @@ int MainLoopController::RunMainLoop()
     case AppMode::Browser: {
       extern std::string MangaMenu();
       auto &opt = manga_reader::options();
+      if(opt.workScoped){const int saved=opt.savedMode;opt.workScoped=false;app_.ApplyReadingMode((reading_mode_utils::Mode)saved);}
+      opt.workZoom=-1;opt.workDirection=-1;
       opt.orientation = orientation_utils::IsLandscape(app_.reader_layout.orientation)
           ? orientation_utils::ORIENT_LANDSCAPE : orientation_utils::ORIENT_TURNED_LEFT;
       opt.capable = app_.ts->IsWideTopScreenCapable();
@@ -340,6 +393,7 @@ int MainLoopController::RunMainLoop()
       opt.resolve();
       const std::string target = MangaMenu();
       opt.finishReturn();
+      if (quit_requested()) return 0;
       if (opt.orientation != app_.reader_layout.orientation ||
           opt.wide != app_.prefs->fixed_layout_wide_top_screen) {
         app_.SetOrientation(opt.orientation);
@@ -355,7 +409,12 @@ int MainLoopController::RunMainLoop()
         app_.ShowControlsView(AppMode::Browser);
         break;
       }
-      if (target.empty()) return 0;
+      if (target.empty()) {
+        extern bool MangaShouldQuit();
+        if(browser_exit_policy::ShouldExit(true,MangaShouldQuit(),app_.IsAppletExitRequested()||aptShouldClose()))return 0;
+        // A recoverable menu or setup error must not exit to the console HOME.
+        continue;
+      }
       int openResult = -1;
       if(manga_online::IsVirtual(target)) {
         Book *b=app_.AddOnlineBook(manga_online::Folder(),target.substr(14));
@@ -438,13 +497,18 @@ int MainLoopController::RunMainLoop()
       break;
     }
 
-    if (app_.GetMode() == AppMode::Quit)
     {
-      // main() calls PrepareForShutdown, which owns the final save.
-      return 0;
+      const auto lifecycle = post_work_lifecycle();
+      if (lifecycle == LifecycleFrame::Quit) return 0;
+      if (lifecycle == LifecycleFrame::Pause) continue;
     }
 
     app_.TickReadingStats(input);
+    {
+      const auto lifecycle = post_work_lifecycle();
+      if (lifecycle == LifecycleFrame::Quit) return 0;
+      if (lifecycle == LifecycleFrame::Pause) continue;
+    }
 
     if (app_.GetMode() == AppMode::Browser) continue;
     if (app_.GetMode() == AppMode::Browser && app_.IsBrowserDirty())
@@ -463,6 +527,11 @@ int MainLoopController::RunMainLoop()
       const auto before05=quality.panStart?osGetTime():0;
 #endif
       app_.PresentIfDirty();
+      {
+        const auto lifecycle = post_work_lifecycle();
+        if (lifecycle == LifecycleFrame::Quit) return 0;
+        if (lifecycle == LifecycleFrame::Pause) continue;
+      }
 #ifdef __3DS__
       if(quality.streamQueued && !app_.IsAppletSuspended() && aptIsActive() &&
          (fixed_layout_gpu::WillDraw(app_.ts.get()) ||
@@ -470,8 +539,23 @@ int MainLoopController::RunMainLoop()
          app_.GetMode()==AppMode::Book && app_.GetCurrentBook()){
         quality.gpuFault=true;quality.panGpu=false;
         fixed_layout_gpu::Software(app_.ts.get(),true);
+        {
+          const auto lifecycle = post_work_lifecycle();
+          if (lifecycle == LifecycleFrame::Quit) return 0;
+          if (lifecycle == LifecycleFrame::Pause) continue;
+        }
         app_.GetCurrentBook()->DrawCurrentCbzView(app_.ts.get());
+        {
+          const auto lifecycle = post_work_lifecycle();
+          if (lifecycle == LifecycleFrame::Quit) return 0;
+          if (lifecycle == LifecycleFrame::Pause) continue;
+        }
         app_.PresentIfDirty();
+        {
+          const auto lifecycle = post_work_lifecycle();
+          if (lifecycle == LifecycleFrame::Quit) return 0;
+          if (lifecycle == LifecycleFrame::Pause) continue;
+        }
         audit19::readerLog("r05_fallback",-1,"frame_failed=1");
       }
       quality.streamQueued=false;
@@ -499,25 +583,43 @@ int MainLoopController::RunMainLoop()
 #endif
 
     // Present the input response before SD writes or non-preemptible jobs.
+    {
+      const auto lifecycle = post_work_lifecycle();
+      if (lifecycle == LifecycleFrame::Quit) return 0;
+      if (lifecycle == LifecycleFrame::Pause) continue;
+    }
     const bool leaving_prefs =
         (input_mode == AppMode::Prefs || input_mode == AppMode::PrefsControls) &&
         app_.GetMode() != AppMode::Prefs && app_.GetMode() != AppMode::PrefsControls;
     bool wrote_prefs = false;
     if (!app_.IsAppletSuspended() && aptIsActive() &&
         !manga_reader::options().postpone(osGetTime()) &&
-        (leaving_prefs || (input.keys_down == 0 && input.keys_held == 0)))
+        (leaving_prefs || (input.keys_down == 0 && input.keys_held == 0))) {
       wrote_prefs = app_.prefs->FlushPendingWrite(leaving_prefs);
+      const auto lifecycle = post_work_lifecycle();
+      if (lifecycle == LifecycleFrame::Quit) return 0;
+      if (lifecycle == LifecycleFrame::Pause) continue;
+    }
     if (!wrote_prefs && !app_.IsAppletSuspended() && aptIsActive() &&
-        input.keys_down == 0 && input.keys_held == 0)
-      if(!manga_reader::options().postpone(osGetTime()))app_.FlushReadingStats(false);
+        input.keys_down == 0 && input.keys_held == 0 &&
+        !manga_reader::options().postpone(osGetTime())) {
+      app_.FlushReadingStats(false);
+      const auto lifecycle = post_work_lifecycle();
+      if (lifecycle == LifecycleFrame::Quit) return 0;
+      if (lifecycle == LifecycleFrame::Pause) continue;
+    }
     if (!wrote_prefs && app_.GetMode() == AppMode::Browser &&
         input.keys_down == 0 && input.keys_held == 0 &&
         !debug_runtime::BrowserWarmupDisabled() &&
         !app_.IsAppletSuspended() && aptIsActive() &&
         browser_warmup_utils::IsBrowserWarmupIdle(
             osGetTime(), app_.GetBrowserLastInteractionMs(),
-            app_.IsBrowserWaitingInputRelease()))
+            app_.IsBrowserWaitingInputRelease())) {
       app_.ProcessJobs(3);
+      const auto lifecycle = post_work_lifecycle();
+      if (lifecycle == LifecycleFrame::Quit) return 0;
+      if (lifecycle == LifecycleFrame::Pause) continue;
+    }
     // Idle-only glyph prewarm; also resets itself outside book mode.
     app_.TickReaderGlyphPrewarm(input);
     fixed_perf::Flush(&app_);

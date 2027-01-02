@@ -21,8 +21,10 @@ struct Adjacent15 {
  static size_t receive16(char *ptr,size_t size,size_t n,void *opaque){
   auto &self=*static_cast<Adjacent15*>(opaque);
   size_t remaining=6u*1024u*1024u;
-  for(const auto &item:self.images16)remaining-=item.second.size();
-  if(!policy::WithinResponseLimit(self.body,size,n,min(remaining,size_t(3u*1024u*1024u))))return 0;
+  for(const auto &item:self.images16){if(item.second.size()>remaining)return 0;remaining-=item.second.size();}
+  const size_t limit=min(remaining,size_t(3u*1024u*1024u));
+  if(!policy::WithinResponseLimit(self.body,size,n,limit))return 0;
+  if(!network_buffer_guard::Allow(self.body.capacity(),self.body.size()+size*n,limit,true))return 0;
   self.body.append(ptr,size*n);return size*n;
  }
  string candidate()const{
@@ -277,17 +279,24 @@ struct Prediction17{
                        0,("bytes="+std::to_string(job.images16[url].size())).c_str());
   }
  }
- void seed(const string &u,const List &list,u64 stamp){
-  job.prepared=u;job.urls=list;job.stamp=stamp;
-  const int count=(int)list.size();
+ // A disk index is already an owned list; transfer it to prediction
+ // rather than duplicating every URL. A session cache is borrowed, so
+ // clone it only when optional prediction has enough spare memory.
+ bool seedOwned(const string &u,List &&list,u64 stamp){
+  if(list.empty()||list.size()>policy::kMaxPages)return false;
+  job.prepared=u;job.urls=move(list);job.stamp=stamp;
+  const int count=(int)job.urls.size();
   if(!usableBookmark19(page,total,count))page=0;
   total=count;
-  if(!list.empty()){
-   job.imageUrl=list[page];
-   if(!manga_online::WarmPage(u,job.imageUrl))job.start(job.imageUrl,true);
-  }
+  job.imageUrl=job.urls[page];
+  if(!manga_online::WarmPage(u,job.imageUrl))job.start(job.imageUrl,true);
   audit19::prediction("index_seed",page,audit19::urlId(u),"ok",200,0,0,0,
                       ("pages="+std::to_string(count)).c_str());
+  return true;
+ }
+ bool seed(const string &u,const List &list,u64 stamp){
+  if(!pageListCopyAllowed15(list))return false;
+  List copy=list;return seedOwned(u,move(copy),stamp);
  }
  bool valid(const string &u)const{
   return u==job.prepared&&!job.urls.empty()&&osGetTime()-job.stamp<90000;

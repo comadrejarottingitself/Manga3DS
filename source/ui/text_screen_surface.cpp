@@ -13,6 +13,7 @@
 #include "shared/color_utils.h"
 #include "shared/debug_log.h"
 #include "shared/orientation_utils.h"
+#include "shared/network_buffer_guard.h"
 #include "shared/perf_turn.h"
 #include "ui/frame_debug_utils.h"
 #include "ui/screen_layout_constants.h"
@@ -358,10 +359,20 @@ bool TextRenderer::PreconvertScreen(
   u16 fbW = 0, fbH = 0;
   if (!gfxGetFramebuffer(is_left ? GFX_TOP : GFX_BOTTOM, GFX_LEFT, &fbW, &fbH))
     return false;
+  // libctru exposes rotated physical dimensions. Reject stale or incomplete
+  // geometry before deriving allocation/copy lengths.
+  const int expected = is_left ? 400 : 320;
+  if (std::min(fbW,fbH) != 240 || std::max(fbW,fbH) != expected)
+    return false;
   const framebuffer_blit_utils::FramebufferGeometry geometry =
       framebuffer_blit_utils::MakeFramebufferGeometry((int)fbW, (int)fbH);
   if (geometry.stride <= 0 || geometry.phys_width <= 0 ||
       geometry.byte_size == 0 || geometry.phys_width == 800)
+    return false;
+  // Preconversion is optional. Do not spend the reader's spare heap on an
+  // extra full RGB8 cache; the foreground blitter can convert directly.
+  if (!network_buffer_guard::Allow(out.capacity(), geometry.byte_size,
+                                   240u * 400u * 3u, false))
     return false;
   const int logicalWidth = parent->LogicalWidthFor(is_left);
   const int logicalHeight = parent->LogicalHeightFor(is_left);
@@ -388,6 +399,11 @@ bool TextRenderer::InstallPreconvertedScreen(
     return false;
   u16 fbW = 0, fbH = 0;
   if (!gfxGetFramebuffer(is_left ? GFX_TOP : GFX_BOTTOM, GFX_LEFT, &fbW, &fbH))
+    return false;
+  // libctru exposes rotated physical dimensions. Reject stale or incomplete
+  // geometry before deriving allocation/copy lengths.
+  const int expected = is_left ? 400 : 320;
+  if (std::min(fbW,fbH) != 240 || std::max(fbW,fbH) != expected)
     return false;
   const framebuffer_blit_utils::FramebufferGeometry geometry =
       framebuffer_blit_utils::MakeFramebufferGeometry((int)fbW, (int)fbH);
@@ -428,11 +444,14 @@ bool TextRenderer::BlitToFramebuffer() {
                       framebuffer_blit_utils::DirtyRect &dirty_rect,
                       u64 &cache_generation,
                       framebuffer_blit_utils::PhysicalFramebufferSyncState &sync,
-                      bool preconverted, const char *tag) {
+                      bool preconverted, const char *tag) -> bool {
     if (!fb || !src)
-      return;
+      return false;
 
     const bool is_top = src == parent->screenleft;
+    const int expected = is_top ? (parent->IsWideTopScreenActive() ? 800 : 400) : 320;
+    if (std::min(fbW,fbH) != 240 || std::max(fbW,fbH) != expected)
+      return false;
     if (is_top)
       parent->SyncWideTopUiRect();
     const bool hardware_wide = is_top && parent->wide_top_fb_cache_;
@@ -450,7 +469,7 @@ bool TextRenderer::BlitToFramebuffer() {
         framebuffer_blit_utils::MakeFramebufferGeometry((int)fbW, (int)fbH);
     if (geometry.stride <= 0 || geometry.phys_width <= 0 ||
         geometry.byte_size == 0)
-      return;
+      return false;
 #ifdef DSLIBRIS_DEBUG
     const int max_sx = std::min(logicalWidth, geometry.stride);
     if (parent->reporter_ && g_blit_geometry_diag_budget > 0 &&
@@ -467,8 +486,34 @@ bool TextRenderer::BlitToFramebuffer() {
 #endif
 
     if (hardware_wide && geometry.byte_size != 240u * 800u * 3u)
-      return;
+      return false;
     if (!hardware_wide && cache.size() != geometry.byte_size) {
+      if (!network_buffer_guard::Allow(cache.capacity(), geometry.byte_size,
+                                       240u * 400u * 3u, false)) {
+        // Allocation is optional, presentation is not. Full direct conversion
+        // is exact and bounded by validated physical geometry; no second surface
+        // and no unsafe allocation. Retry caching when memory becomes available.
+        // Match the cache initialization path, including its exact white
+        // preservation and padding bytes. Retain the physical slot generation
+        // so an unchanged screen does not reconvert at every VBlank.
+        if (dirty) {
+          ++cache_generation;
+          framebuffer_blit_utils::AccumulatePhysicalFramebufferDamage(
+              &sync, framebuffer_blit_utils::DirtyRect(), logicalWidth,
+              logicalHeight, false);
+        }
+        const int slot = framebuffer_blit_utils::ResolvePhysicalFramebufferSlot(&sync,fb);
+        if (framebuffer_blit_utils::NeedsPhysicalFramebufferCopy(sync,slot,cache_generation)) {
+          memset(fb, 0xFF, geometry.byte_size);
+          framebuffer_blit_utils::ConvertLogicalRgb565RectToPhysicalBgr888(
+              fb, geometry, src, source_stride, logicalWidth, logicalHeight,
+              orientation_, framebuffer_blit_utils::MakeDirtyRect(
+                  0, 0, logicalWidth, logicalHeight));
+          framebuffer_blit_utils::MarkPhysicalFramebufferCopied(&sync,slot,fb,cache_generation);
+          wrote_anything = true;
+        }
+        return true;
+      }
       cache.assign(geometry.byte_size, 0xFF);
       dirty = true;
       dirty_rect =
@@ -545,29 +590,34 @@ bool TextRenderer::BlitToFramebuffer() {
       g_blit_page_diag_budget--;
     }
 #endif
+    return true;
   };
 
   u8 *fbBottom = gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, &fbW, &fbH);
-  blitPage(fbBottom, parent->screenright_fb_cache, parent->screenright,
+  if (blitPage(fbBottom, parent->screenright_fb_cache, parent->screenright,
            (u16)parent->LogicalHeightFor(false),
            parent->screenright_dirty, parent->screenright_dirty_rect,
            parent->screenright_cache_generation, parent->screenright_hw_sync,
-           parent->screenright_preconverted, "bottom/right");
+           parent->screenright_preconverted, "bottom/right")) {
+    parent->screenright_dirty = false;
+    parent->screenright_preconverted = false;
+    parent->screenright_dirty_rect.valid = false;
+  }
 
   if (!fixed_layout_gpu::Active(parent)) {
+    fbW = fbH = 0;
     u8 *fbTop = gfxGetFramebuffer(GFX_TOP, GFX_LEFT, &fbW, &fbH);
-    blitPage(fbTop, parent->screenleft_fb_cache, parent->screenleft,
+    if (blitPage(fbTop, parent->screenleft_fb_cache, parent->screenleft,
              (u16)parent->LogicalHeightFor(true), parent->screenleft_dirty,
              parent->screenleft_dirty_rect, parent->screenleft_cache_generation,
              parent->screenleft_hw_sync, parent->screenleft_preconverted,
-             "top/left");
+             "top/left")) {
+      parent->screenleft_dirty = false;
+      parent->screenleft_preconverted = false;
+      parent->screenleft_dirty_rect.valid = false;
+    }
   }
-
-  parent->screenright_dirty = false;
-  parent->screenleft_dirty = false;
-  parent->screenright_preconverted = false;
-  parent->screenleft_preconverted = false;
-  parent->screenright_dirty_rect.valid = false;
-  parent->screenleft_dirty_rect.valid = false;
+  // An unavailable physical destination must never consume logical damage.
+  // The next valid presentation retries the exact dirty rect/cache state.
   return wrote_anything;
 }

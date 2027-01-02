@@ -23,6 +23,7 @@
 #include "mupdf/fitz.h"
 
 #include <stdio.h>
+#include <string.h>
 #include <jpeglib.h>
 
 #ifndef SHARE_JPEG
@@ -196,6 +197,23 @@ static void invert_cmyk(unsigned char *p, int n)
 		p[i] = 255 - p[i];
 }
 
+/* The scanline storage is separately allocated, never overlapping the
+ * stream output buffer. Bulk-copy only the bytes which fit in this call. */
+static unsigned char *
+copy_dct_pending(fz_dctd *state, unsigned char *p, unsigned char *ep)
+{
+ if (state->rp < state->wp && p < ep)
+ {
+  size_t pending = (size_t)(state->wp - state->rp);
+  size_t room = (size_t)(ep - p);
+  size_t n = pending < room ? pending : room;
+  memcpy(p, state->rp, n);
+  p += n;
+  state->rp += n;
+ }
+ return p;
+}
+
 static int
 next_dctd(fz_context *ctx, fz_stream *stm, size_t max)
 {
@@ -281,15 +299,14 @@ next_dctd(fz_context *ctx, fz_stream *stm, size_t max)
 			state->wp = state->scanline;
 		}
 
-		while (state->rp < state->wp && p < ep)
-			*p++ = *state->rp++;
+		p = copy_dct_pending(state, p, ep);
 
 		while (p < ep)
 		{
 			if (cinfo->output_scanline == cinfo->output_height)
 				break;
 
-			if (p + state->stride <= ep)
+			if (state->stride <= ep - p)
 			{
 				jpeg_read_scanlines(cinfo, &p, 1);
 				if (state->invert_cmyk && cinfo->num_components == 4)
@@ -305,8 +322,7 @@ next_dctd(fz_context *ctx, fz_stream *stm, size_t max)
 				state->wp = state->scanline + state->stride;
 			}
 
-			while (state->rp < state->wp && p < ep)
-				*p++ = *state->rp++;
+			p = copy_dct_pending(state, p, ep);
 		}
 		stm->rp = state->buffer;
 		stm->wp = p;

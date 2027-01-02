@@ -207,7 +207,7 @@ void info(string s,string note,string help,const string&action="",const string&p
  nvBackdrop.draw(t,now);
  nvSystem(t);
  // Actual source/status, not a fictional author or progress.
- string source=settings?"SYSTEM / NOCTURNE":s.empty()?BUILD_NAME " / NOCTURNE":starts(u,"https")?"["+providerLang(u)+"] "+providerLabel(u):tr("En la consola");
+ string source=settings?"SYSTEM / DEEPNESS":s.empty()?BUILD_NAME " / DEEPNESS":starts(u,"https")?"["+providerLang(u)+"] "+providerLabel(u):tr("En la consola");
  if(starts(u,"https")){string alt=paintAlt?paintAlt->Find(u):reliableAlternateFor(u);if(!alt.empty())source+=" + "+providerLabel(alt);}
  t.type(15,38,nvFit(source,NFont::meta8,234),nvGrey,NFont::meta8,251);
  if(tab==3&&!s.empty()){string ch=nvFileChapter(s);if(!ch.empty())note=tr("Descargas")+" / "+tr("Capitulo ") + ch;}
@@ -283,17 +283,11 @@ static bool nvRenderNoticeHero(const string&title){
  string selected=nvLastHero;
  nvBeginVisible();info(selected,title,"A / B  Volver","B Volver");nvFinishVisible();return true;
 }
-static string nvShelfLabel(const string&name){return tr(name=="Guardados"?"Favoritos":name=="Novedades"?"Explorar":name);}
-static int nvFilterWidth(const List&heads,int idx){
- int total=0;for(const auto&h:heads)total+=max(36,min(126,Canvas::width(nvShelfLabel(h),NFont::label10)+20));
- int natural=max(36,min(126,Canvas::width(nvShelfLabel(heads[idx]),NFont::label10)+20));
- return total>300?natural*300/total:natural;
-}
-static int nvFilterHit(const List&heads,int x,int y){
- if(y<V4Layout::FilterY||y>=V4Layout::FilterEnd)return -1;
- int start=10;for(size_t i=0;i<heads.size();i++){int w=nvFilterWidth(heads,i);if(x>=start&&x<start+w)return (int)i;start+=w;}
- return -1;
-}
+static string nvShelfLabel(const string&name){return tr(name=="Guardados"?"Favoritos":name=="Novedades"?"Novedades":name);}
+struct NvShelfGeometry {List heads,labels,fitted;vector<int> natural,widths;Lang language=Lang::Es;int selected=-1;bool valid=false;};
+static const NvShelfGeometry& nvShelfGeometry(const List&heads,int selected){static NvShelfGeometry c;if(c.heads!=heads||c.language!=uiLang){c.heads=heads;c.language=uiLang;c.labels.clear();c.natural.clear();for(const auto&h:heads){c.labels.push_back(nvShelfLabel(h));c.natural.push_back(max(36,min(126,Canvas::width(c.labels.back(),NFont::label10)+20)));}c.valid=false;}if(!c.valid||c.selected!=selected){c.widths=home_shelf_layout::Fit(c.natural,selected);c.fitted.clear();for(size_t i=0;i<c.widths.size();++i){bool active=(int)i==selected;c.fitted.push_back(c.widths[i]>0?nvFit(c.labels[i],active?NFont::label10:NFont::tab9,c.widths[i]-(active?9:10)):string());}c.selected=selected;c.valid=true;}return c;}
+static int nvFilterWidth(const List&heads,int idx,int selected=0){const auto&g=nvShelfGeometry(heads,selected);return idx>=0&&idx<(int)g.widths.size()?g.widths[idx]:0;}
+static int nvFilterHit(const List&heads,int x,int y,int selected=0){if(y<V4Layout::FilterY||y>=V4Layout::FilterEnd)return -1;return home_shelf_layout::Hit(nvShelfGeometry(heads,selected).widths,x);}
 static void nvDrawMain(Canvas&b,const List&v,int p,int first,const List&heads,int shelf,bool searching,
  const string&queryText,const string&hint,const char*settingsPage=nullptr){
  if(!b.ready())return;
@@ -306,18 +300,29 @@ static void nvDrawMain(Canvas&b,const List&v,int p,int first,const List&heads,in
   nvIcon(b,visual::IconId::Back,279,5,nvIvory,16);
  }
  if(tab==0){
-  int n=(int)heads.size(),filterX=10;
+  const auto&geometry=nvShelfGeometry(heads,shelf);int n=(int)geometry.widths.size(),filterX=10;
+  if(home_shelf_layout::FirstVisible(geometry.widths)>0)b.type(2,44,"<",nvIvory,NFont::tab9,10);
+  if(home_shelf_layout::LastVisible(geometry.widths)+1<n)b.type(311,44,">",nvIvory,NFont::tab9,320);
   for(int i=0;i<n;i++){
-   int x=filterX,fw=nvFilterWidth(heads,i);filterX+=fw;
-   string label=nvShelfLabel(heads[i]);
+   int x=filterX,fw=geometry.widths[i];if(fw<=0)continue;filterX+=fw;
+   const string&label=geometry.fitted[i];
    if(i==shelf){
     NV::rotatedRect(b,x+fw/2+2,52+2,fw-4,17,-3,nvCar());
     NV::rotatedRect(b,x+fw/2,52,fw-4,17,-3,nvIvory);
-    NV::rotatedText(b,x+6,44,nvFit(label,NFont::label10,fw-9),NFont::label10,-3,nvInk,fw-8,-1,-1,0);
+    NV::rotatedText(b,x+6,44,label,NFont::label10,-3,nvInk,fw-8,-1,-1,0);
    }
-   else b.type(x+6,45,nvFit(label,NFont::tab9,fw-10),nvGrey,NFont::tab9,x+fw-2);
+   else b.type(x+6,45,label,nvGrey,NFont::tab9,x+fw-2);
   }
-  if(v.empty()||v[p]=="Buscar manga"){
+  if(!v.empty()&&v[p]=="Estadisticas"){
+   nvAngledButton(b,20,83,280,30,tr("A Ver estadisticas"),true,NFont::ui11,7);
+   b.type(24,128,tr("Datos guardados en la consola"),nvGrey,NFont::ui11,295);nvDrawMascot(b,237,131,visual::MascotState::Read,1);
+  }else if(!v.empty()&&v[p]=="Colecciones"){
+   nvAngledButton(b,20,83,280,30,tr("A Abrir colecciones"),true,NFont::ui11,7);
+   b.type(24,128,tr("Tus listas de manga"),nvGrey,NFont::ui11,295);nvDrawMascot(b,237,131,visual::MascotState::Read,1);
+  }else if(!v.empty()&&v[p]=="Explorar catalogo"){
+   nvAngledButton(b,20,83,280,30,tr("A Explorar catalogo"),true,NFont::ui11,7);
+   b.type(24,128,tr("Generos y filtros"),nvGrey,NFont::ui11,295);nvDrawMascot(b,237,131,visual::MascotState::Read,1);
+  }else if(v.empty()||v[p]=="Buscar manga"){
    nvAngledButton(b,20,83,280,30,tr("X  Buscar manga"),true,NFont::ui11,7);
    b.type(24,128,tr("Pulsa X para buscar una serie"),nvGrey,NFont::ui11,295);
    nvDrawMascot(b,237,131,visual::MascotState::Read,1);

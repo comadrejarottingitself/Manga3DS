@@ -33,12 +33,14 @@ public:
   void Swap(CbzArchiveReader &other);
   bool Index(const std::string &archive_path, std::vector<CbzPageEntry> *entries,
              std::vector<CbzComicInfoBookmark> *bookmarks = NULL);
+  bool IndexMemoryFailure() const { return index_memory_failure_; }
   bool Read(const std::string &archive_path, const CbzPageEntry &entry,
             std::vector<unsigned char> *out, size_t max_bytes);
 
 private:
   void *archive_;
   std::string path_;
+  bool index_memory_failure_=false;
   CbzArchiveReader(const CbzArchiveReader &);
   CbzArchiveReader &operator=(const CbzArchiveReader &);
 };

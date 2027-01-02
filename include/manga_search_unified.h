@@ -439,6 +439,14 @@ inline bool CompatiblePair(const string &a, const string &b) {
   return locale::ProviderLang(pa) == locale::ProviderLang(pb);
 }
 
+// Only a successfully completed, empty search is a definitive no-result.
+inline const char* EmptySearchKey(size_t planned,size_t failures,bool timedOut){
+ if(planned==0)return "No se pudo iniciar la busqueda.";
+ if(failures>=planned)return timedOut?"Tiempo agotado al buscar.":"Fallaron todas las fuentes.";
+ if(failures||timedOut)return "Sin resultados en fuentes disponibles.";
+ return "Sin resultados";
+}
+
 // Copies the unified entries into the original grid model without resetting
 // the screen: result URLs keep their order, merges add/update alternates and
 // covers in place and the selection stays on the same logical work.

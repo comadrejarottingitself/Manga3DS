@@ -170,7 +170,10 @@ int main(int argc, char **argv) {
       std::vector<unsigned char>(png.begin(), png.begin() + 8)};
   for (auto &invalid : invalids) {
     DecodeAndCheckInput(invalid, false, &page);
+    if(invalid.empty()||invalid.size()==12)
+      test::ExpectTrue("permanent invalid MuPDF header no lower zoom retry",!CbzDecodeCanRetryLowerZoom());
     DecodeAndCheckInput(png, true, &page);
+    test::ExpectTrue("real MuPDF retry flag resets on valid input",CbzDecodeCanRetryLowerZoom());
   }
   for (int i = 0; i < 20; ++i) {
     // Each source is destroyed before inspecting the returned bitmap.

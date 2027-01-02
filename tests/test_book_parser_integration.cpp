@@ -1581,6 +1581,8 @@ void TestFb2NestedNavigation() {
 void TestOpenErrorMessages() {
   test::ExpectStrEq("corrupt books have short tag", BookOpenErrorTag(BOOK_ERR_CORRUPT), "corrupt_or_empty_book");
   test::ExpectStrEq("corrupt books have friendly text", DescribeBookOpenError(BOOK_ERR_CORRUPT), "error: corrupt or empty book");
+  test::ExpectStrEq("memory failure has distinct short tag",BookOpenErrorTag(BOOK_ERR_MEMORY),"out_of_memory");
+  test::ExpectStrEq("memory failure has friendly text",DescribeBookOpenError(BOOK_ERR_MEMORY),"error: insufficient memory to open book");
   test::ExpectTrue("unknown errors have no short tag", BookOpenErrorTag(253) == nullptr);
   test::ExpectTrue("unknown errors fall back to numeric formatting", DescribeBookOpenError(253) == nullptr);
 }

@@ -24,6 +24,8 @@ int main(){
  FT_Library ft;FT_Face font;assert(FT_Init_FreeType(&ft)==0);
  assert(FT_New_Face(ft,"sdmc/3ds/manga3ds/font/LiberationSans-Regular.ttf",0,&font)==0);
  assert(FT_Set_Pixel_Sizes(font,0,12)==0);
+ assert(!strcmp(Text(locale::Lang::En,"(fixed layout)"),"(fixed layout)"));
+ assert(!strcmp(Text(locale::Lang::En,"(not available)"),"(not available)"));
  std::set<std::string> keys;
  for(const auto&e:kEntries){
   assert(keys.insert(e.en).second);assert(!strcmp(Text(locale::Lang::En,e.en),e.en));
@@ -51,5 +53,14 @@ int main(){
   }
  }
  for(auto lang:locale::AvailableUiLanguages())for(const char*key:{"Normal","Horizontal","Modo libro","Doble pantalla"})assert(width(font,locale::TranslateCStr(lang,key))<=210);
+ for(auto lang:locale::AvailableUiLanguages()){
+   current=lang;
+   assert(!strcmp(CurrentError(true,"unknown image file format"),Text(lang,"Invalid image format")));
+   assert(!strcmp(CurrentError(true,"not a png image (wrong signature)"),Text(lang,"Invalid image format")));
+   assert(!strcmp(CurrentError(true,"fz_new_context failed"),Text(lang,"Not enough memory")));
+   assert(!strcmp(CurrentError(true,"zip entry CRC mismatch"),Text(lang,"zip entry CRC mismatch")));
+   assert(!strcmp(CurrentError(true,"opaque third-party error"),Text(lang,"Page read error")));
+   assert(!strcmp(CurrentError(false,"opaque third-party error"),"opaque third-party error"));
+ }
  FT_Done_Face(font);FT_Done_FreeType(ft);printf("PASS %lu reader copy keys, 6 locales, exact native Liberation Sans 12px hinted advances, bounds and format placeholders\n",(unsigned long)keys.size());
 }

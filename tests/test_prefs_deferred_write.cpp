@@ -1,3 +1,5 @@
+#include "manga_reader_options.h"
+#include "shared/network_buffer_guard.h"
 #include "reader/reader_layout_state.h"
 #include "reader/reader_control_scheme.h"
 #include "settings/prefs.h"
@@ -409,12 +411,61 @@ static void CleanPrefsFiles() {
   remove(main.c_str()); remove((main + ".tmp").c_str());
   remove((main + ".old").c_str()); remove((main + ".bak").c_str());
   remove((main + ".corrupt").c_str()); remove((main + ".bak.corrupt").c_str());
+  for(int n=2;n<=10;++n){remove((main+".corrupt."+std::to_string(n)).c_str());remove((main+".bak.corrupt."+std::to_string(n)).c_str());}
 }
 static void WriteRaw(const std::string &path, const std::string &xml) {
   FILE *f=fopen(path.c_str(), "wb"); assert(f);
   assert(fwrite(xml.data(), 1, xml.size(), f) == xml.size() && fclose(f) == 0);
 }
 static bool Exists(const std::string &path) { return access(path.c_str(), F_OK) == 0; }
+static void TestPrefsLoadFailureNoOverwrite() {
+  CleanPrefsFiles();const std::string valid="<dslibris><option time24h=\"0\" swapshoulder=\"1\"/></dslibris>";
+  const std::string old="<dslibris><option time24h=\"0\"/></dslibris>";
+  WriteRaw(paths::GetPrefsFile(),valid);WriteRaw(paths::GetPrefsBackupFile(),old);
+  App app;app.ts.reset(new Text());Prefs prefs(&app);
+  reject_nothrow_allocations=true;const int read=prefs.Read();reject_nothrow_allocations=false;
+  assert(read==XML_ERROR_NO_MEMORY);
+  assert(prefs.Write()!=0&&ReadCurrent()==valid&&ReadFile(paths::GetPrefsBackupFile())==old);
+#ifdef MANGA_NETWORK_BUFFER_TEST
+  network_buffer_guard::TestAvailableBytes().store(network_buffer_guard::kSpareHeapBytes);
+  Prefs low(&app);assert(low.Read()==XML_ERROR_NO_MEMORY&&low.Write()!=0);
+  assert(ReadCurrent()==valid&&ReadFile(paths::GetPrefsBackupFile())==old);
+  network_buffer_guard::TestAvailableBytes().store(UINT64_MAX);
+  assert(low.Read()==0&&!low.time24h&&low.swapshoulder&&low.Write()==0);
+#endif
+  assert(prefs.Read()==0&&!prefs.time24h&&prefs.swapshoulder);
+  // A non-regular primary is unavailable, not malformed XML. The readable
+  // backup must not authorize replacing it.
+  CleanPrefsFiles();assert(mkdir(paths::GetPrefsFile().c_str(),0700)==0);
+  WriteRaw(paths::GetPrefsBackupFile(),old);Prefs unavailable(&app);
+  assert(unavailable.Read()!=0&&unavailable.Write()!=0&&ReadFile(paths::GetPrefsBackupFile())==old);
+  struct stat st{};assert(stat(paths::GetPrefsFile().c_str(),&st)==0&&S_ISDIR(st.st_mode));rmdir(paths::GetPrefsFile().c_str());
+  assert(unavailable.Read()==0&&!unavailable.time24h&&unavailable.Write()==0);
+  puts("PASS unavailable prefs read blocks overwrite; exact primary/backup, recovery retry");
+  CleanPrefsFiles();
+}
+static void TestPrefsWriteHeap() {
+#ifdef MANGA_NETWORK_BUFFER_TEST
+  CleanPrefsFiles();
+  const std::string valid="<dslibris><option time24h=\"0\"/></dslibris>";
+  const std::string backup="<dslibris><option swapshoulder=\"1\"/></dslibris>";
+  WriteRaw(paths::GetPrefsFile(),valid); WriteRaw(paths::GetPrefsBackupFile(),backup);
+  App app; app.ts.reset(new Text()); Prefs prefs(&app);
+  assert(prefs.Read()==0); prefs.time24h=true;
+  now=1000;
+  network_buffer_guard::TestAvailableBytes().store(network_buffer_guard::kSpareHeapBytes);
+  assert(prefs.Write()!=0);
+  assert(ReadCurrent()==valid&&ReadFile(paths::GetPrefsBackupFile())==backup);
+  assert(!Exists(paths::GetPrefsTempFile()));
+  network_buffer_guard::TestAvailableBytes().store(UINT64_MAX);
+  now=5999; assert(!prefs.FlushPendingWrite()); now=6000; assert(prefs.FlushPendingWrite());
+  assert(ReadCurrent()!=valid&&ReadFile(paths::GetPrefsBackupFile())==valid);
+  Prefs check(&app); assert(check.Read()==0&&check.time24h);
+  assert(!prefs.FlushPendingWrite(true));
+  puts("PASS settings write under heap pressure deferred without modifying primary or backup; retry persisted");
+  CleanPrefsFiles();
+#endif
+}
 static void TestCorruptMainRecovery() {
   CleanPrefsFiles();
   // A good file produced by the real writer: book at page 83.
@@ -438,6 +489,7 @@ static void TestCorruptMainRecovery() {
   assert(book.position == 82);
   assert(prefs.Write() == 0);
   assert(ReadFile(paths::GetPrefsBackupFile()) == good);  // .bak survives the write
+  assert(ReadFile(paths::GetPrefsCorruptFile()) == truncated);
   App again; again.ts.reset(new Text()); Prefs fresh(&again);
   assert(fresh.Read() == 0);
   Book later; later.folder="books"; later.filename="novel.epub";
@@ -463,7 +515,7 @@ static void TestCorruptMainRecovery() {
   assert(ReadFile(paths::GetPrefsBackupFile()) == main_xml);
 
   // Both copies unreadable: start from defaults, but move the damaged copies
-  // to their .corrupt names (replacing older ones) before writing.
+  // to distinct .corrupt names (preserving prior evidence) before writing.
   CleanPrefsFiles();
   const std::string bad_main="<dslibris><font></dslibris>", bad_bak="<dslibris><option";
   WriteXml(bad_main); WriteRaw(paths::GetPrefsBackupFile(), bad_bak);
@@ -471,14 +523,16 @@ static void TestCorruptMainRecovery() {
   App bad; bad.ts.reset(new Text()); Prefs damaged(&bad);
   assert(damaged.Read() != 0);
   assert(damaged.Write() == 0);
-  assert(ReadFile(paths::GetPrefsCorruptFile()) == bad_main);
+  assert(ReadFile(paths::GetPrefsCorruptFile()) == "older");
+  assert(ReadFile(paths::GetPrefsCorruptFile()+".2") == bad_main);
   assert(ReadFile(paths::GetPrefsBackupCorruptFile()) == bad_bak);
   assert(!Exists(paths::GetPrefsBackupFile()));
   App reread; reread.ts.reset(new Text()); Prefs after(&reread);
   assert(after.Read() == 0);
   // Saving keeps working afterwards and the set-aside copies stay put.
   damaged.swapshoulder=true; assert(damaged.Write() == 0);
-  assert(ReadFile(paths::GetPrefsCorruptFile()) == bad_main);
+  assert(ReadFile(paths::GetPrefsCorruptFile()) == "older");
+  assert(ReadFile(paths::GetPrefsCorruptFile()+".2") == bad_main);
   assert(ReadFile(paths::GetPrefsBackupCorruptFile()) == bad_bak);
 
   // Only the backup exists and it is damaged: it is moved aside as well.
@@ -669,6 +723,8 @@ int main() {
   TestScreenIdleOptions();
   TestParagraphPreferenceContracts();
   TestCorruptMainRecovery();
+  TestPrefsLoadFailureNoOverwrite();
+  TestPrefsWriteHeap();
   TestConfiguredPaths();
   puts("PASS: real preference save/read/restart, retry, migration and folder restoration");
 }

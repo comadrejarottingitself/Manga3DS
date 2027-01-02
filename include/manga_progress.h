@@ -39,11 +39,19 @@ inline LegacyWebpResume& legacyWebpResume(){static LegacyWebpResume guard;return
 struct Progress12 {
  std::string file;
  int page=-1,count=0;
+ // The current navigation position may be an error/loading screen in Dual
+ // Screen. Keep the last actually rendered image separately for persistence.
+ int presentedPage=-1,presentedCount=0;
+ bool hasPresented() const {return presentedPage>=0&&presentedCount==count&&presentedPage<presentedCount;}
  Progress12()=default;
  Progress12(std::string f,int p,int c):file(std::move(f)),page(p),count(c){}
  void shown(const char* name,int index,int total,bool valid=true){
   legacyWebpResume().presented(name,index,total,valid);
-  if(name && file==name && index>=0 && index<total){page=index;count=total;}
+  if(name && file==name && index>=0 && index<total){
+   page=index;count=total;
+   if(presentedCount!=total){presentedPage=-1;presentedCount=0;}
+   if(valid){presentedPage=index;presentedCount=total;}
+  }
  }
  template<class T> void restore(T* book){
   legacyWebpResume().clear();

@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.0 — DEEPNESS
+
+- **Discover more manga:** 76 source-dependent filters covering genres, themes, demographics, formats and publication status. Available choices vary by provider and catalogue language.
+- **Smarter library:** custom collections, reading status, per-manga reader preferences and reading statistics.
+- **More comfortable reading:** optional immersive view, improved continuous chapter navigation, right-to-left starting zoom position and refined fixed-layout settings. All four reading modes remain available.
+- **More resilient reader:** improved archive and image integrity checks, guarded memory use, recoverable page errors and preservation of the last successfully displayed page.
+- **Safer metadata:** atomic saves, backed-up progress and recovery of valid preferences, collections, download queues and library data.
+- **Universal QR:** a permanent download link for future stable CIA releases; the verified in-app updater remains available. Installation is manual.
+- **Diagnostics:** a local session report identifies the console model, prior-session outcome, console clock and available SD space without exporting titles or URLs.
+- Six interface languages, the existing three catalogue languages, supported sources, themes and HOME Menu icon remain unchanged.
+
+Validated by the developer on their physical console and tested in native Old/New emulation. Physical Old 3DS recurrence testing remains open. See [release notes](docs/deepness-030/RELEASE.md).
+
 ## 0.2.5 — NOCTURNE
 
 ### Reading and performance

@@ -1,11 +1,14 @@
 #include <cassert>
 #include <memory>
 #include "settings/go_to_page_slider_utils.h"
+#include "manga_progress.h"
 static unsigned long long osGetTime() { return 1000; }
 struct Book {
   int position = 5, target = -1, advances = 0;
   bool fail = false;
   int GetPageCount() const { return 80; }
+  int GetPosition() const {return position;}
+  const char* GetFileName() const {return "fixture.cbz";}
   bool IsFixedLayout() const { return false; }
   void SetPosition(int page) { target = page; }
   bool HasPendingReflowNavigation() const { return target >= 0; }
@@ -47,10 +50,15 @@ public:
 };
 #include "go_to_confirm_owner.inc"
 int main() {
+  m3::legacyWebpResume().begin("fixture.cbz",80);
   App success;
   GoToPageDialog dialog(success);
   assert(dialog.Confirm());
   assert(success.returned && success.captured_position == 70 && !dialog.open_);
+  assert(m3::legacyWebpResume().target==70&&!m3::legacyWebpResume().maySave("fixture.cbz",70,80));
+  m3::legacyWebpResume().presented("fixture.cbz",70,80,true);
+  assert(m3::legacyWebpResume().maySave("fixture.cbz",70,80));
+  m3::legacyWebpResume().clear();
   App failed;
   failed.book.fail = true;
   GoToPageDialog failed_dialog(failed);

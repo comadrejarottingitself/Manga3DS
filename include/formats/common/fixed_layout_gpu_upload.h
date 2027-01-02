@@ -1,6 +1,7 @@
 #pragma once
 #include "formats/common/fixed_layout_gpu_renderer.h"
 #include "formats/common/fixed_layout_blit_utils.h"
+#include "formats/common/raster_rgb565.h"
 #include "formats/common/pdf_view_utils.h"
 #include <algorithm>
 
@@ -31,12 +32,23 @@ struct DecodedUpload {
     if (out.preview_box_width > 0 && out.preview_box_height > 0) {
       const auto layout = pdf_view_utils::ComputePreviewLayout(
           width, height, out.preview_box_width, out.preview_box_height);
-      out.preview_width = std::max(1, layout.width);
-      out.preview_height = std::max(1, layout.height);
-      out.preview.resize((size_t)out.preview_width * out.preview_height);
-      if (!fixed_layout_blit_utils::ScaleRgb8Preview(
-              source, out.preview_width, out.preview_height, out.preview.data()))
+      const int pw = std::max(1, layout.width);
+      const int ph = std::max(1, layout.height);
+      size_t count = 0;
+      if (!raster_rgb565::PixelCount(pw, ph, count) ||
+          !raster_rgb565::ResizeAllowed(out.preview.capacity(), count)) {
+        out.preview.clear();
+        out.preview_width = out.preview_height = 0;
         return false;
+      }
+      out.preview.resize(count);
+      if (!fixed_layout_blit_utils::ScaleRgb8Preview(source, pw, ph, out.preview.data())) {
+        out.preview.clear();
+        out.preview_width = out.preview_height = 0;
+        return false;
+      }
+      out.preview_width = pw;
+      out.preview_height = ph;
     }
     // Release the previous page only after the new pixmap exists, and before
     // asking VRAM/Linear for its replacement. A failed upload still has the

@@ -31,7 +31,7 @@ enum {
   KEY_RIGHT = KEY_DRIGHT, KEY_LEFT = KEY_DLEFT,
   KEY_UP = KEY_DUP, KEY_DOWN = KEY_DDOWN
 };
-enum { RESET_STICKY = 0, CUR_THREAD_HANDLE = 1 };
+enum { RESET_STICKY = 0, RESET_ONESHOT = 1, CUR_THREAD_HANDLE = 1 };
 enum { MEMREGION_ALL = 0 };
 
 struct touchPosition { int px = 0, py = 0; };
@@ -45,11 +45,11 @@ inline void LightLock_Unlock(LightLock *l) { l->m.unlock(); }
 struct LightEvent {
   std::mutex mutex;
   std::condition_variable cv;
-  bool ready = false;
+  bool ready = false; bool oneShot=false;
 };
-inline void LightEvent_Init(LightEvent *e, int) {
+inline void LightEvent_Init(LightEvent *e, int mode) {
   std::lock_guard<std::mutex> l(e->mutex);
-  e->ready = false;
+  e->ready = false; e->oneShot=mode==RESET_ONESHOT;
 }
 inline void LightEvent_Clear(LightEvent *e) {
   std::lock_guard<std::mutex> l(e->mutex);
@@ -57,8 +57,9 @@ inline void LightEvent_Clear(LightEvent *e) {
 }
 inline void LightEvent_Wait(LightEvent *e) {
   std::unique_lock<std::mutex> l(e->mutex);
-  e->cv.wait(l, [&] { return e->ready; });
+  e->cv.wait(l, [&] { return e->ready; });if(e->oneShot)e->ready=false;
 }
+inline bool LightEvent_WaitTimeout(LightEvent *e,long long ns){std::unique_lock<std::mutex> l(e->mutex);bool ok=e->cv.wait_for(l,std::chrono::nanoseconds(ns),[&]{return e->ready;});if(ok&&e->oneShot)e->ready=false;return ok;}
 inline void LightEvent_Signal(LightEvent *e) {
   std::lock_guard<std::mutex> l(e->mutex);
   e->ready = true;
@@ -77,6 +78,7 @@ inline void hostAdvance(u64 ms) { hostExtraMs.fetch_add(ms); }
 inline std::deque<u32> hostKeys;
 inline u32 hostCurrentKey = 0;
 inline bool hostApt = true;
+inline int hostCloseAtVblank = 0, hostVblankAfterClose = 0;
 inline int hostFreeCount = 0;
 inline int hostJoinCount = 0;
 
@@ -84,7 +86,7 @@ inline void hostPushKey(u32 key) { hostKeys.push_back(key); }
 inline void hostClearKeys() { hostKeys.clear(); hostCurrentKey = 0; }
 inline void hostResetInput() {
   hostClearKeys();
-  hostApt = true;
+  hostApt = true;hostCloseAtVblank=hostVblankAfterClose=0;
 }
 inline void hidScanInput() {
   if (!hostKeys.empty()) {
@@ -102,6 +104,8 @@ inline void hidTouchRead(touchPosition *t) { if (t) *t = touchPosition(); }
 inline void hidSetRepeatParameters(int, int) {}
 inline bool aptMainLoop() { return hostApt; }
 inline void gspWaitForVBlank() {
+  if(!hostApt)++hostVblankAfterClose;
+  if(hostCloseAtVblank>0&&--hostCloseAtVblank==0)hostApt=false;
   hostAdvance(9);
   std::this_thread::sleep_for(std::chrono::milliseconds(8));
 }
@@ -115,6 +119,9 @@ inline u8 bottomBuf[320 * 240 * 3];
 inline u8 *gfxGetFramebuffer(int s, int, void *, void *) {
   return s == GFX_TOP ? topBuf : bottomBuf;
 }
+inline int GSP_BGR8_OES=0;
+inline int gfxGetScreenFormat(int){return GSP_BGR8_OES;}
+inline bool gfxIsWide(){return false;}
 inline void gfxFlushBuffers() {}
 inline void gfxSwapBuffers() {}
 inline void swkbdInit(...) {}
@@ -145,3 +152,7 @@ inline void threadFree(Thread t) {
   ++hostFreeCount;
 }
 inline bool R_SUCCEEDED(int x) { return x >= 0; }
+
+// Host harness does not exercise APT hooks; these declarations are link-compatible.
+enum APT_HookType { APTHOOK_ONSUSPEND, APTHOOK_ONRESTORE, APTHOOK_ONEXIT, APTHOOK_ONSLEEP, APTHOOK_ONWAKEUP };
+struct aptHookCookie {};using aptHookFn=void(*)(APT_HookType,void*);inline void aptHook(aptHookCookie*,aptHookFn,void*){}inline void aptUnhook(aptHookCookie*){}

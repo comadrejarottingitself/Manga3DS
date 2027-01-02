@@ -98,13 +98,17 @@ inline bool HasSdmcInstallMarkers(const char *base_path) {
          PathExists((base + "/3dslibris.xml").c_str(), false);
 }
 
+inline bool HasSdmcStoredProfile(const char *base_path){
+  const std::string base(base_path);
+  return PathExists((base+"/3dslibris.xml").c_str(),false)||PathExists((base+"/3dslibris.xml.bak").c_str(),false)||PathExists((base+"/3dslibris.xml.old").c_str(),false);
+}
 inline const std::string &GetSdmcBase() {
   static const std::string path =
-      HasSdmcInstallMarkers(kLegacySdmcBase)
-          ? std::string(kLegacySdmcBase)
-          : (HasSdmcInstallMarkers(kConfigSdmcBase)
-                 ? std::string(kConfigSdmcBase)
-                 : std::string(kLegacySdmcBase));
+      HasSdmcStoredProfile(kLegacySdmcBase) ? std::string(kLegacySdmcBase) :
+      HasSdmcStoredProfile(kConfigSdmcBase) ? std::string(kConfigSdmcBase) :
+      HasSdmcInstallMarkers(kLegacySdmcBase) ? std::string(kLegacySdmcBase) :
+      HasSdmcInstallMarkers(kConfigSdmcBase) ? std::string(kConfigSdmcBase) :
+      std::string(kLegacySdmcBase);
   return path;
 }
 

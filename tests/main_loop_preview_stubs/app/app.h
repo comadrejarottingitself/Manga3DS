@@ -10,6 +10,7 @@
 
 #include "app/app_mode.h"
 #include "app/frame_input.h"
+#include "shared/reading_mode_utils.h"
 
 // Platform/App substitute: rendering still uses the actual preview panel, and
 // RunMainLoop owns the ordering between input, HUD writes and presentation.
@@ -21,10 +22,18 @@ class App {
   std::vector<u16> preview_;
 public:
   struct { unsigned char orientation=0; } reader_layout;
-  void SetOrientation(unsigned char value){ reader_layout.orientation=value; }
+  unsigned char render_orientation=0;
+  void SetOrientation(unsigned char value){ reader_layout.orientation=value;render_orientation=value; }
+  void ApplyReadingMode(reading_mode_utils::Mode mode){SetOrientation(reading_mode_utils::UsesLandscape(mode)?2:0);}
+  void ShowControlsView(AppMode){std::abort();}
+  bool PrefsControlsHandleEvent(const FrameInput&){std::abort();return false;}
+  void CloseControlsView(){std::abort();}
+  void MarkPrefsDirty(){std::abort();}
+  void PrefsControlsDraw(){std::abort();}
   std::unique_ptr<Text> ts;
   std::unique_ptr<Prefs> prefs;
   int pans, presentations, visible_huds;
+  int status_calls=0,pump_calls=0,book_calls=0,suspend_calls=0,stats_calls=0,stats_flush_calls=0,glyph_calls=0;
   bool simulate_pan = true;
   static const u16 kHudPixel = 0x5a5a;
   App() : mode_(AppMode::Book), status_dirty_(true), book_(NULL),
@@ -37,9 +46,9 @@ public:
   int BackgroundDraws() const { return book_.background_draws; }
   AppMode GetMode() const { return mode_; }
   void SetMode(AppMode mode) { mode_ = mode; }
-  bool IsAppletExitRequested() const { return false; }
-  bool IsAppletSuspended() const { return false; }
-  void HandleAppletSuspend() { std::abort(); }
+  bool IsAppletExitRequested() const { return g_hook_exit; }
+  bool IsAppletSuspended() const { return g_main_loop_frames==g_suspend_frame; }
+  void HandleAppletSuspend() { ++suspend_calls; }
   void HandleAppletResume() {}
   bool HasPendingBootReopen() const { return false; }
   void SetPendingBootReopen(bool) { std::abort(); }
@@ -49,6 +58,7 @@ public:
   void SetSelectedBook(Book*){std::abort();}
   int OpenBook() { std::abort(); }
   void UpdateStatus() {
+    ++status_calls;
     if (GetMode() != AppMode::Book && GetMode() != AppMode::Opening) return;
     if (!status_dirty_) return;
     ts->SetScreen(ts->screenright);
@@ -58,6 +68,7 @@ public:
     status_dirty_ = false;
   }
   void HandleEventInBook(const FrameInput &) {
+    ++book_calls;inject_exit_at(5);if(g_exit_at==7){SetMode(AppMode::Quit);return;}
     if (!simulate_pan) return;
     const pdf_view_utils::PreviewLayout layout = {4, 6, 23, 31};
     const fixed_layout_preview_panel::Rect viewport = {5 + pans, 8, 9, 12};
@@ -72,9 +83,10 @@ public:
     ++presentations;
     if (ts->bottom[55 * ts->stride + 55] == kHudPixel) ++visible_huds;
     ts->Present();
+    inject_exit_at(9);
   }
-  bool PumpReaderPageCache(const FrameInput &) { return false; }
-  void TickReaderGlyphPrewarm(const FrameInput &) {}
+  bool PumpReaderPageCache(const FrameInput &) { ++pump_calls;inject_exit_at(4);return g_exit_at==4; }
+  void TickReaderGlyphPrewarm(const FrameInput &) { ++glyph_calls; }
   bool ShouldAbortWork() const { return false; }
   Book *GetCurrentBook() { return &book_; }
   // Every non-book branch must stay inactive in this focused reader scenario.
@@ -96,8 +108,8 @@ public:
   void RunSearchFrame(const FrameInput &) { std::abort(); }
   void RunBookInfoFrame(const FrameInput &) { std::abort(); }
   void RunStatsFrame(const FrameInput &) { std::abort(); }
-  void TickReadingStats(const FrameInput &) {}
-  void FlushReadingStats(bool) {}
+  void TickReadingStats(const FrameInput &) { ++stats_calls; inject_exit_at(8); }
+  void FlushReadingStats(bool) { ++stats_flush_calls; inject_exit_at(11); }
   bool ShouldSkipNextBrowserPresent() const { return false; }
   void ClearSkipNextBrowserPresent() { std::abort(); }
   u64 GetBrowserLastInteractionMs() const { return 0; }

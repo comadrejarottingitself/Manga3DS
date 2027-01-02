@@ -9,7 +9,10 @@ bool InitNetwork(){return false;}
 void AttachShare(void*){}
 bool Prime15(const std::string&,const std::string&,std::string){return false;}
 std::string opened;
-void Prepare(const std::string&,const std::string&u,const std::vector<std::string>&){opened=u;}
+bool Prepare(const std::string&,const std::string&u,const std::vector<std::string>&,bool){opened=u;return true;}
+bool PrepareOwned(const std::string&,const std::string&u,std::vector<std::string>&urls,bool){opened=u;urls.clear();return true;}
+bool RollbackPreparedTransition(){return false;}
+void CommitPreparedTransition(){}
 }
 CbzArchiveReader::CbzArchiveReader():archive_(nullptr){}
 CbzArchiveReader::~CbzArchiveReader(){}

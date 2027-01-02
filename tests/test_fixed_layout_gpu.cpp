@@ -1,4 +1,5 @@
 #include "formats/common/fixed_layout_gpu_renderer.h"
+#include "shared/network_buffer_guard.h"
 #include "formats/common/fixed_layout_gpu_upload.h"
 #include "shared/fixed_layout_perf.h"
 #include "ui/text.h"
@@ -12,6 +13,7 @@ struct App {
     bool IsSuspended() const {
       return false;
     }
+    bool IsExitRequested() const { return false; }
   } lifecycle_state_;
   struct {
     AppMode mode = AppMode::Book;
@@ -26,6 +28,148 @@ using namespace fixed_layout_gpu;
 int main(int argc, char **argv) {
   const std::string mode = argc > 1 ? argv[1] : "reset";
   App app;
+  if(mode=="preview_heap"){
+#ifdef MANGA_NETWORK_BUFFER_TEST
+    TextureCache old;std::vector<u16>pixels(120*160,456);
+    assert(old.Upload(app.ts.get(),pixels.data(),pixels.size(),120,160,120,1));
+    std::vector<unsigned char>rgb(120*160*3,90);
+    raster_image::Rgb8View source={rgb.data(),rgb.size(),120,160,120*3,3};
+    DecodedUpload load(app.ts.get(),2,85,115,&old);
+    auto sink=load.Sink();size_t transfers=gpu.transfers.size();
+    network_buffer_guard::TestAvailableBytes().store(network_buffer_guard::kSpareHeapBytes);
+    bool accepted=sink.consume(sink.user,source,120,160);
+    bool safe=!accepted&&old.Matches(1)&&load.preview.empty()&&!load.attempted&&gpu.transfers.size()==transfers;
+    fprintf(stderr,"preview guard accepted=%d old_valid=%d preview=%zu attempted=%d transfers=%zu %s\n",accepted,old.Matches(1),load.preview.size(),load.attempted,gpu.transfers.size()-transfers,safe?"PASS":"FAIL");
+    network_buffer_guard::TestAvailableBytes().store(UINT64_MAX);
+    if(!safe){old.Reset();load.texture.Reset();Shutdown(app.ts.get());return 1;}
+    assert(sink.consume(sink.user,source,120,160)&&load.texture.Matches(2)&&!old.Valid());
+    assert(!load.preview.empty()&&load.preview[0]==((11<<11)|(22<<5)|11));
+    // A zoom upgrade gives the new upload its own cache, not the current
+    // same-page texture; forced VRAM allocation failure leaves it drawable.
+    TextureCache samePage;
+    assert(samePage.Upload(app.ts.get(),pixels.data(),pixels.size(),120,160,120,3));
+    DecodedUpload upgrade(app.ts.get(),4,0,0,nullptr);
+    auto nextSink=upgrade.Sink();gpu.fail_after=0;gpu.allocation_attempts=0;
+    assert(!nextSink.consume(nextSink.user,source,120,160)&&samePage.Matches(3));
+    gpu.fail_after=-1;assert(nextSink.consume(nextSink.user,source,120,160)&&upgrade.texture.Matches(4)&&samePage.Matches(3));
+    samePage.Reset();upgrade.texture.Reset();load.texture.Reset();Shutdown(app.ts.get());
+    assert(gpu.live_textures==0&&gpu.linear_blocks.empty());
+    puts("PASS decoder preview reserve, same-page texture retention and exact retry");
+#endif
+    return 0;
+  }
+  if(mode=="upload_lifecycle"){
+    bool ok=true;std::vector<u16>pixels(600*750,456);
+    auto clearFlags=[&](){gpu.closed=gpu.inactive=gpu.close_on_texinit=gpu.close_on_texcopy=gpu.suspend_on_flush=gpu.close_on_flush=false;gpu.post_gpu_calls=0;};
+    for(int stage=0;stage<4;++stage){
+      clearFlags();TextureCache cache;
+      if(stage==0)gpu.closed=true;
+      else if(stage==1)gpu.close_on_texinit=true;
+      else if(stage==2)gpu.close_on_texcopy=true;
+      else gpu.suspend_on_flush=true;
+      bool r=cache.Upload(app.ts.get(),pixels.data(),pixels.size(),600,750,600,1);
+      bool rejected=!r&&!cache.Valid()&&gpu.post_gpu_calls==0&&gpu.live_textures==0&&gpu.linear_blocks.empty();
+      fprintf(stderr,"cache stage=%d result=%d post_work=%d live=%d %s\n",stage,r,gpu.post_gpu_calls,gpu.live_textures,rejected?"PASS":"FAIL");ok&=rejected;
+      clearFlags();bool retry=cache.Upload(app.ts.get(),pixels.data(),pixels.size(),600,750,600,1)&&cache.Matches(1);
+      fprintf(stderr,"cache same-generation retry=%d %s\n",retry,retry?"PASS":"FAIL");ok&=retry;
+      cache.Reset();Shutdown(app.ts.get());
+    }
+    clearFlags();TileTexture tile;gpu.closed=true;bool create=tile.Create(app.ts.get(),64,64);bool createOk=!create&&!tile.Valid()&&gpu.post_gpu_calls==0;
+    fprintf(stderr,"tile create closed=%d post_work=%d %s\n",create,gpu.post_gpu_calls,createOk?"PASS":"FAIL");ok&=createOk;clearFlags();tile.Reset();
+    assert(tile.Create(app.ts.get(),256,256));
+    void*rgb=linearMemAlign(256u*256u*3u,128);assert(rgb);memset(rgb,123,256u*256u*3u);
+    for(int st=0;st<2;++st){
+      clearFlags();if(st==0)gpu.closed=true;else gpu.close_on_flush=true;
+      bool r=tile.UploadHardware(rgb,256,256);bool safe=!r&&gpu.post_gpu_calls==0;
+      fprintf(stderr,"hardware upload stage=%d result=%d post_work=%d %s\n",st,r,gpu.post_gpu_calls,safe?"PASS":"FAIL");ok&=safe;
+    }
+    clearFlags();assert(tile.UploadHardware(rgb,256,256));
+    raster_image::Rgb8View source={(const unsigned char*)rgb,256u*256u*3u,256,256,256*3,3};
+    gpu.close_on_texcopy=true;bool r=tile.UploadRgb8(source);bool safe=!r&&gpu.post_gpu_calls==0;
+    fprintf(stderr,"tile CPU upload cancelled=%d post_work=%d %s\n",!r,gpu.post_gpu_calls,safe?"PASS":"FAIL");ok&=safe;
+    clearFlags();assert(tile.UploadRgb8(source));linearFree(rgb);tile.Reset();Shutdown(app.ts.get());
+    ok&=gpu.live_textures==0&&gpu.linear_blocks.empty();
+    puts(ok?"PASS GPU upload lifecycle and exact retry":"FAIL GPU upload lifecycle");
+    return !ok;
+  }
+  if(mode=="heap_guard"){
+#ifdef MANGA_NETWORK_BUFFER_TEST
+    const auto low=network_buffer_guard::kSpareHeapBytes;
+    TextureCache old,next;std::vector<u16>pixels(360*568,456);
+    assert(old.Upload(app.ts.get(),pixels.data(),pixels.size(),360,568,360,1));
+    const int live=gpu.live_textures;
+    // Refuse a new optional texture plan before destroying the previous one.
+    network_buffer_guard::TestAvailableBytes().store(low);
+    const int allocs=gpu.allocation_attempts,transfers=gpu.transfers.size();
+    bool r=old.Upload(app.ts.get(),pixels.data(),pixels.size(),360,568,360,2);
+    bool keep=!r&&old.Matches(1)&&gpu.live_textures==live&&gpu.allocation_attempts==allocs&&gpu.transfers.size()==(size_t)transfers;
+    fprintf(stderr,"new upload under heap pressure result=%d prior_retained=%d %s\n",r,keep,keep?"PASS":"FAIL");
+    bool plan=next.Upload(app.ts.get(),pixels.data(),pixels.size(),360,568,360,1);
+    bool planOk=!plan&&!next.Valid();
+    fprintf(stderr,"new cache under heap pressure result=%d %s\n",plan,planOk?"PASS":"FAIL");
+    TileTexture tile;bool tr=tile.Create(app.ts.get(),64,64);bool tileOk=!tr&&!tile.Valid();
+    fprintf(stderr,"new tile under heap pressure result=%d %s\n",tr,tileOk?"PASS":"FAIL");
+    std::vector<fixed_layout_tiles::Tile> grid;size_t bytes=0;
+    bool g=fixed_layout_tiles::BuildGrid(360,568,&grid,&bytes),gridOk=!g&&grid.empty()&&bytes==0;
+    fprintf(stderr,"tile grid under heap pressure result=%d %s\n",g,gridOk?"PASS":"FAIL");
+    bool q=Queue(app.ts.get(),old,{0,0,1,1},{0,0,1,1},{0,0,240,400});
+    bool qOk=!q;
+    fprintf(stderr,"new draw list under heap pressure result=%d %s\n",q,qOk?"PASS":"FAIL");
+    network_buffer_guard::TestAvailableBytes().store(UINT64_MAX);
+    // Retry same generation is valid; cached previous generation stays usable until then.
+    bool retry=old.Upload(app.ts.get(),pixels.data(),pixels.size(),360,568,360,2)&&old.Matches(2)&&next.Upload(app.ts.get(),pixels.data(),pixels.size(),360,568,360,1)&&tile.Create(app.ts.get(),64,64)&&Queue(app.ts.get(),old,{0,0,1,1},{0,0,1,1},{0,0,240,400})&&Present(app.ts.get());
+    fprintf(stderr,"heap freed exact retry=%d %s\n",retry,retry?"PASS":"FAIL");
+    // Valid GPU texture dimensions have a hardware upper bound, not merely POT.
+    TileTexture oversized;const int allocBefore=gpu.allocation_attempts;bool huge=oversized.Create(app.ts.get(),2048,8);
+    bool hugeOk=!huge&&gpu.allocation_attempts==allocBefore;
+    fprintf(stderr,"oversized tile result=%d allocations=%d %s\n",huge,gpu.allocation_attempts-allocBefore,hugeOk?"PASS":"FAIL");
+    old.Reset();next.Reset();tile.Reset();oversized.Reset();Shutdown(app.ts.get());
+    bool ok=keep&&planOk&&tileOk&&gridOk&&qOk&&retry&&hugeOk&&gpu.live_textures==0&&gpu.linear_blocks.empty();
+    puts(ok?"PASS GPU optional allocation guard":"FAIL GPU optional allocation guard");
+    return !ok;
+#else
+    return 2;
+#endif
+  }
+  if(mode=="framebuffer_guard"){
+    TextureCache cache;gpu.wide=false;
+    std::vector<u16> pixels(360*568,456);
+    assert(cache.Upload(app.ts.get(),pixels.data(),pixels.size(),360,568,360,1));
+    auto queue=[&](){return Queue(app.ts.get(),cache,{0,0,1,1},{0,0,1,1},{0,0,240,400});};
+    bool ok=true;
+    for(int scenario=0;scenario<5;++scenario){
+      assert(queue());const int before=gpu.copies,frames=gpu.frames;
+      if(scenario==0)gpu.no_framebuffer=true;
+      if(scenario==1)gpu.overridden_height=800;
+      if(scenario==2)gpu.overridden_width=239;
+      if(scenario==3)gpu.closed=true;
+      if(scenario==4)gpu.close_on_frame_end=true;
+      bool r=Present(app.ts.get());
+      bool correct=!r&&gpu.copies==before&&gpu.bad_copies==0&&gpu.frames==(scenario==4?frames+1:frames);
+      fprintf(stderr,"pending=%d result=%d copy_delta=%d bad=%d frames=%d syncs=%d %s\n",scenario,r,gpu.copies-before,gpu.bad_copies,gpu.frames-frames,gpu.frame_syncs,correct?"PASS":"FAIL");
+      ok&=correct;
+      gpu.no_framebuffer=false;gpu.overridden_height=gpu.overridden_width=0;gpu.closed=false;gpu.bad_copies=0;
+      // The unpresented frame may be withdrawn, but must be queueable again.
+      assert(queue());assert(Present(app.ts.get()));
+    }
+    for(int scenario=0;scenario<4;++scenario){
+      assert(queue());assert(Present(app.ts.get()));gfxSwapBuffers();
+      const int before=gpu.copies,restores=gpu.restores;
+      if(scenario==0)gpu.no_framebuffer=true;
+      if(scenario==1)gpu.overridden_height=800;
+      if(scenario==2)gpu.overridden_width=239;
+      if(scenario==3)gpu.inactive=true;
+      bool need=NeedsPresent(app.ts.get()),r=Present(app.ts.get());
+      Software(app.ts.get(),false);
+      bool correct=!need&&!r&&gpu.copies==before&&gpu.bad_copies==0&&gpu.restores==restores;
+      fprintf(stderr,"retained=%d need=%d result=%d copy_delta=%d bad=%d snapshots=%d %s\n",scenario,need,r,gpu.copies-before,gpu.bad_copies,gpu.restores-restores,correct?"PASS":"FAIL");ok&=correct;
+      gpu.no_framebuffer=gpu.inactive=false;gpu.overridden_height=gpu.overridden_width=0;gpu.bad_copies=0;
+    }
+    assert(queue());assert(Present(app.ts.get()));gfxSwapBuffers();assert(NeedsPresent(app.ts.get())&&Present(app.ts.get()));
+    Shutdown(app.ts.get());
+    puts(ok?"PASS framebuffer guard and normal retry":"FAIL framebuffer guard");
+    return !ok;
+  }
   if(mode=="old05"){
     TextureCache stream;
     gpu.wide=false;

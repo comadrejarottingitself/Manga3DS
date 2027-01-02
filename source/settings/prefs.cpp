@@ -28,6 +28,7 @@
 #include "library/browser_view_utils.h"
 #include "reader/reader_control_scheme.h"
 #include "shared/path_constants.h"
+#include "shared/network_buffer_guard.h"
 #include "shared/orientation_utils.h"
 #include "manga_reader_options.h"
 #include "shared/utf8_utils.h"
@@ -512,12 +513,20 @@ static std::string XmlEscapeAttr(const char *value) {
 
 } // namespace
 
-// Renames an unparseable prefs copy to its .corrupt name, replacing an older
-// one (rename does not overwrite on the SD card).
+// Preserve each invalid file; never discard an older forensic copy or
+// overwrite a non-regular path. FAT rename requires a free destination.
 static bool MoveAside(const std::string &path, const std::string &aside) {
-  if (remove(aside.c_str()) != 0 && errno != ENOENT)
-    return false;
-  return rename(path.c_str(), aside.c_str()) == 0 || errno == ENOENT;
+  struct stat src{};errno=0;
+  if(stat(path.c_str(),&src)!=0)return errno==ENOENT;
+  if(!S_ISREG(src.st_mode))return false;
+  for(int n=1;n<=10;++n){
+    const std::string dest=aside+(n==1?std::string():"."+std::to_string(n));
+    struct stat st{};errno=0;
+    if(stat(dest.c_str(),&st)==0){if(!S_ISREG(st.st_mode))return false;continue;}
+    if(errno!=ENOENT)return false;
+    return rename(path.c_str(),dest.c_str())==0;
+  }
+  return false;
 }
 
 Prefs::Prefs(App *_app) {
@@ -530,6 +539,9 @@ Prefs::~Prefs() {}
 //! failure.
 //! Returns XML_ERROR_NO_MEMORY if the parser state cannot be allocated.
 int Prefs::Read() {
+  // Only a fully validated load (or confirmed missing/corrupt copies)
+  // permits future writes. Allocation or I/O failure is not corruption.
+  write_blocked_=true;
   int err = 0;
   ClearPendingCurrentBookRestore();
   last_opened_by_book_key.clear();
@@ -537,26 +549,26 @@ int Prefs::Read() {
 
   const std::string main_path = paths::GetPrefsFile();
   const std::string backup_path = paths::GetPrefsBackupFile();
-  enum { kValid, kMissing, kUnreadable };
-  // Validate a whole file before any attribute reaches the application.
-  // A truncated main file must not leave partial state behind.
-  int probe_error = 0;
+  enum { kValid, kMissing, kCorrupt, kUnavailable };
+  constexpr size_t maxPrefsBytes=8u*1024u*1024u;
+  // Validate a whole file before attributes reach the application. Treat
+  // parser resource/I/O failure separately from malformed XML.
+  int probe_error=0;size_t probe_size=0;
   auto Probe = [&](const std::string &path) -> int {
-    FILE *probe = fopen(path.c_str(), "rb");
-    if (!probe) {
-      probe_error = 255;
-      return errno == ENOENT ? kMissing : kUnreadable;
-    }
+    probe_size=0;
+    FILE *probe=fopen(path.c_str(),"rb");
+    if(!probe){probe_error=255;return errno==ENOENT?kMissing:kUnavailable;}
+    struct stat st{};
+    if(fstat(fileno(probe),&st)!=0||!S_ISREG(st.st_mode)||st.st_size<0||(uint64_t)st.st_size>maxPrefsBytes){fclose(probe);probe_error=255;return kUnavailable;}
+    probe_size=(size_t)st.st_size;
+    if(!network_buffer_guard::Allow(0,probe_size*2+(size_t)PARSEBUFSIZE*2,maxPrefsBytes*2+(size_t)PARSEBUFSIZE*2,false)){fclose(probe);probe_error=XML_ERROR_NO_MEMORY;return kUnavailable;}
     xml_parse_utils::XmlParserOptions check;
-    check.unknown_encoding = xml::book::unknown;
-    xml_parse_utils::XmlParseResult checked =
-        xml_parse_utils::ParseXmlFileStream(probe, check, PARSEBUFSIZE);
-    const bool read_failed = ferror(probe) != 0;
-    fclose(probe);
-    if (!checked.ok || read_failed) {
-      probe_error = checked.ok ? 255 : (int)checked.error_code;
-      return kUnreadable;
-    }
+    check.unknown_encoding=xml::book::unknown;
+    xml_parse_utils::XmlParseResult checked=xml_parse_utils::ParseXmlFileStream(probe,check,PARSEBUFSIZE);
+    const bool read_failed=ferror(probe)!=0;const bool close_failed=fclose(probe)!=0;
+    if(read_failed||close_failed||checked.error_code==XML_ERROR_NO_MEMORY){probe_error=checked.error_code==XML_ERROR_NO_MEMORY?XML_ERROR_NO_MEMORY:255;return kUnavailable;}
+    if(!checked.ok){probe_error=(int)checked.error_code;return kCorrupt;}
+    if(checked.bytes_consumed!=probe_size){probe_error=255;return kUnavailable;}
     return kValid;
   };
 
@@ -564,32 +576,30 @@ int Prefs::Read() {
   if (!pdata_owner)
     return XML_ERROR_NO_MEMORY;
 
-  const int main_state = Probe(main_path);
-  const int main_error = probe_error;
-  const char *source_path = main_path.c_str();
-  main_corrupt_ = false;
-  main_quarantine_ = false;
-  backup_quarantine_ = false;
-  font_dir_pref.clear();
-  book_dir_pref.clear();
-  if (main_state != kValid) {
-    const int backup_state = Probe(backup_path);
-    if (backup_state == kValid) {
-      source_path = backup_path.c_str();
-      // A readable but invalid main file is replaced on the next write
-      // without rotating the good backup out of the way.
-      main_corrupt_ = main_state == kUnreadable;
-    } else {
-      // Nothing usable: start from defaults, but keep the damaged copies
-      // under their .corrupt names rather than overwrite them.
-      main_quarantine_ = main_state == kUnreadable;
-      backup_quarantine_ = backup_state == kUnreadable;
-      return main_state == kMissing ? probe_error : main_error;
+  const int main_state=Probe(main_path);
+  const int main_error=probe_error;
+  const char*source_path=main_path.c_str();size_t source_size=probe_size;
+  main_corrupt_=false;main_quarantine_=false;backup_quarantine_=false;
+  font_dir_pref.clear();book_dir_pref.clear();
+  if(main_state==kUnavailable)return main_error;
+  if(main_state!=kValid){
+    const int backup_state=Probe(backup_path);
+    if(backup_state==kUnavailable)return probe_error;
+    if(backup_state==kValid){
+      source_path=backup_path.c_str();source_size=probe_size;
+      // Preserve the damaged primary separately, so a save cannot rotate
+      // it over the only valid backup.
+      main_quarantine_=main_state==kCorrupt;
+    }else{
+      main_quarantine_=main_state==kCorrupt;backup_quarantine_=backup_state==kCorrupt;
+      write_blocked_=false; // confirmed missing or corrupt, not unavailable
+      return main_state==kMissing?probe_error:main_error;
     }
   }
-  FILE *fp = fopen(source_path, "rb");
-  if (!fp)
-    return 255;
+  FILE*fp=fopen(source_path,"rb");if(!fp)return 255;
+  struct stat source_info{};
+  if(fstat(fileno(fp),&source_info)!=0||!S_ISREG(source_info.st_mode)||source_info.st_size<0||(size_t)source_info.st_size!=source_size){fclose(fp);return 255;}
+  if(!network_buffer_guard::Allow(0,source_size*2+(size_t)PARSEBUFSIZE*2,maxPrefsBytes*2+(size_t)PARSEBUFSIZE*2,false)){fclose(fp);return XML_ERROR_NO_MEMORY;}
 
   parsedata_t &pdata = *pdata_owner;
   parse_init(&pdata);
@@ -604,9 +614,10 @@ int Prefs::Read() {
   options.user_data = &pdata;
   xml_parse_utils::XmlParseResult result =
       xml_parse_utils::ParseXmlFileStream(fp, options, PARSEBUFSIZE);
-  fclose(fp);
-  if (!result.ok)
-    err = (int)result.error_code;
+  const bool read_failed=ferror(fp)!=0;const bool close_failed=fclose(fp)!=0;
+  if(!result.ok)err=(int)result.error_code;
+  else if(read_failed||close_failed||result.bytes_consumed!=source_size)err=255;
+  write_blocked_=err!=0;
   // R09B-BOOKVIEW: the stored preference is only active in portrait. Apply it
   // here too, so a prefs file without a <screen> element keeps Book View.
   manga_reader::options().book_view =
@@ -916,14 +927,62 @@ static void Appendf(std::string *out, const char *fmt, ...) {
 }
 
 int Prefs::Write() {
+  if(write_blocked_){write_pending=false;return 255;}
   const uint64_t write_start = osGetTime();
   // Failed writes remain pending, but retries must not stall every frame.
   write_pending = true;
   write_due_ms = write_start + 5000;
   Text *ts = app ? app->ts.get() : nullptr;
 
+  // Serialize only when rendering/network workers can retain a spare heap.
+  // Count conservatively before copying visible book state or allocating the
+  // XML output. An unavailable budget is transient: retain dirty settings and
+  // never rotate the existing primary/backup until a later retry succeeds.
+  constexpr size_t kMaxXml = 8u * 1024u * 1024u;
+  constexpr size_t kScratch = 128u * 1024u;
+  size_t estimate = 4096;
+  auto add = [&](size_t count, size_t factor) {
+    if (count > (kMaxXml - estimate) / factor) return false;
+    estimate += count * factor;
+    return true;
+  };
+  auto budget = [&]() {
+    const size_t peak = std::max(estimate, last_committed.size());
+    return peak <= kMaxXml &&
+        network_buffer_guard::Allow(0, peak * 4 + kScratch,
+                                    kMaxXml * 4 + kScratch, false);
+  };
+  if (!app || !budget() ||
+      !add(last_seen_version.size(), 6) ||
+      !add(font_dir_pref.size(), 6) ||
+      !add(book_dir_pref.size(), 6)) return 255;
+  for (const auto &entry : saved_state_by_book_key) {
+    if (!add(1, 512) || !add(entry.first.size(), 6) ||
+        !add(entry.second.bookmarks.size(), 64)) return 255;
+  }
+  for (int i = 0; i < app->BookCount(); ++i) {
+    Book *book = app->books[i];
+    if (!book || book->IsBrowserFolder()) continue;
+    if (!add(1, 512) ||
+        !add(strlen(book->GetFileName()), 6) ||
+        !add(strlen(book->GetFolderName()), 6) ||
+        !add(book->GetBookmarks().size(), 64)) return 255;
+  }
+  if (!budget()) return 255;
+  if (ts) {
+    const u8 styles[] = {TEXT_STYLE_REGULAR, TEXT_STYLE_BOLD,
+        TEXT_STYLE_ITALIC, TEXT_STYLE_BOLDITALIC, TEXT_STYLE_BROWSER,
+        TEXT_STYLE_MONO, TEXT_STYLE_MONO_BOLD, TEXT_STYLE_MONO_ITALIC,
+        TEXT_STYLE_MONO_BOLDITALIC};
+    for (u8 style : styles)
+      if (!add(ts->GetFontFile(style).size(), 6)) return 255;
+    for (int i = 0; i < 4; ++i)
+      if (!add(ts->GetFallbackFontFile(i).size(), 6)) return 255;
+  }
+  if (!budget()) return 255;
+
   std::string out;
-  out.reserve(last_committed.size() + 256);
+  out.reserve(std::min(kMaxXml, last_committed.size() + 256));
 #ifdef DSLIBRIS_DEBUG
   uint64_t log_ms = 0, prepare_ms = 0;
   uint64_t prepare_begin = 0;
@@ -961,7 +1020,7 @@ int Prefs::Write() {
           app && orientation_utils::IsTurnedRight(app->portrait_orientation)
               ? 1
               : 0,
-          app && app->landscape ? 1 : 0);
+          app && (manga_reader::options().workScoped?manga_reader::options().savedLandscape:app->landscape) ? 1 : 0);
   Appendf(&out,
           "\t<margin top=\"%d\" left=\"%d\" bottom=\"%d\" right=\"%d\" />\n",
           ts ? ts->margin.top : 0, ts ? ts->margin.left : 0,
@@ -1161,6 +1220,7 @@ int Prefs::Write() {
 
   Appendf(&out, "</dslibris>\n");
   Appendf(&out, "\n");
+  if (out.size() > kMaxXml) return 255;
 #ifdef DSLIBRIS_DEBUG
   const long serialized_bytes = (long)out.size();
   const uint64_t write_body_done = osGetTime();
@@ -1233,6 +1293,7 @@ void Prefs::Init() {
   main_quarantine_ = false;
   backup_quarantine_ = false;
   write_pending = false;
+  write_blocked_ = false;
   have_last_committed = false;
   last_committed.clear();
   write_due_ms = 0;

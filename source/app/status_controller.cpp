@@ -138,6 +138,12 @@ void StatusController::UpdateStatus()
     force_redraw_ = true;
     return;
   }
+  if(mode==AppMode::Book && current_book && current_book->IsCbz() &&
+     (manga_reader::options().book_view || manga_reader::options().dual_screen || manga_reader::options().immersive)) {
+    // These views own both screens, or the user elected to hide the HUD.
+    // Never fall through to the reflow HUD.
+    force_redraw_=true;return;
+  }
   const char *kOpeningStatusLabel=m3::readercopy::Current(current_book && current_book->IsCbz(),"opening");
   Page *focused_page = nullptr;
   if (app_.IsInlineLinkFocusActive() && current_book &&

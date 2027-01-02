@@ -19,8 +19,16 @@ namespace debug_runtime { static bool sync = true; bool ForceSynchronousCbzDecod
 struct FixtureState : Book::CbzState {
   FixtureState() { entries.resize(2); viewport.zoom_index=3; }
 };
+static bool host_cancel_reader=false;
+static bool CbzForegroundCancelled(){return host_cancel_reader;}
+static bool fail_nothrow_transport=false;
+void* operator new(size_t n,const std::nothrow_t&) noexcept {
+ if(fail_nothrow_transport){fail_nothrow_transport=false;return nullptr;}
+ try{return ::operator new(n);}catch(...){return nullptr;}
+}
+void operator delete(void*p,const std::nothrow_t&) noexcept{::operator delete(p);}
 static int reads = 0, decodes = 0, max_decode_zoom = 99;
-static bool fail_read=false, fail_scale=false;
+static bool fail_read=false, fail_scale=false, large_geometry=false;
 static int shared_reads=0;
 static manga_online::SharedBytes shared_fixture;
 static const unsigned char *expected_input=nullptr;
@@ -33,6 +41,7 @@ bool CbzArchiveReader::Read(const std::string &, const CbzPageEntry &, std::vect
 }
 const char *GetLastCbzArchiveError() { return "read failed"; }
 const char *GetLastCbzDecodeError() { return "decode failed"; }
+
 bool DecodeCbzPageImageWithContext(const std::vector<unsigned char> &bytes, int z, int, int, CbzDecodedPage *d, fz_context **, const raster_image::Rgb8Sink *, bool) {
   ++decodes; attempted_zooms.push_back(z);
   if(expected_input)assert(bytes.data()==expected_input);
@@ -40,6 +49,11 @@ bool DecodeCbzPageImageWithContext(const std::vector<unsigned char> &bytes, int 
   d->original_width = 600; d->original_height = 900;
   d->source_bitmap.width = z < 4 ? 400 : 600;
   d->source_bitmap.height = z < 4 ? 600 : 900;
+  if(large_geometry){
+    d->original_width=2400;d->original_height=3600;
+    d->source_bitmap.width=z>=6?1200:z==5?750:z==4?500:250;
+    d->source_bitmap.height=d->source_bitmap.width*3/2;
+  }
   d->source_bitmap.pixels.assign(d->source_bitmap.width*d->source_bitmap.height, 42);
   return true;
 }
@@ -53,7 +67,8 @@ namespace manga_online {
 bool IsVirtual(const std::string &p) { return p.compare(0,14,"manga-online:/")==0; }
 Connection::~Connection(){}
 bool ReadShared(const CbzPageEntry &,SharedBytes *out,size_t cap,const std::atomic<bool> *,Connection *transport){
- ++shared_reads; assert(transport && transport->singleIdle);
+ ++shared_reads; assert(transport && transport->singleIdle && transport->mainCancel);
+ if(transport->mainCancel()){transport->wasCancelled=true;out->reset();return false;}
  if(expected_transport)assert(transport==expected_transport);else expected_transport=transport;
  if(fail_read){out->reset();return false;}
  assert(shared_fixture && shared_fixture->size()<=cap);
@@ -207,6 +222,55 @@ int main() {
          "a completed lower-resolution fallback must not decode again on pan");
   assert(fallback.current_interactive.pixels.empty() &&
          "memory fallback must draw its source without allocating a duplicate");
+  // If a denser zoom cannot decode, the last good same-page samples remain
+  // the source. Never convert a transient zoom failure into a blank page.
+  {
+    max_decode_zoom=2; FixtureState retained;retained.viewport.zoom_index=2;
+    assert(EnsureCbzPreviewCache(&retained,0));
+    const auto *pixels=retained.current_source.bitmap.pixels.data();
+    const auto *preview=retained.current_preview.pixels.data();
+    max_decode_zoom=-1;retained.viewport.zoom_index=6;
+    int prev_reads=reads;attempted_zooms.clear();
+    assert(EnsureCbzInteractiveCache(&retained,0));
+    assert(retained.current_source.page==0&&retained.current_source.bitmap.pixels.data()==pixels&&retained.current_preview.pixels.data()==preview);
+    assert(retained.failed_page==-1&&retained.last_error.empty()&&reads==prev_reads+1);
+    assert((attempted_zooms==std::vector<int>{6,5,4,3,2,1,0}));
+    assert(EnsureCbzInteractiveCache(&retained,0)&&reads==prev_reads+1);
+    assert(retained.current_source.retained_zoom_index==6);
+    // The real explicit zoom handler clears this marker before changing zoom.
+    retained.current_source.retained_zoom_index=-1;
+    max_decode_zoom=99;assert(EnsureCbzInteractiveCache(&retained,0));
+    assert(retained.current_source.retained_zoom_index==-1&&retained.current_source.zoom_index==6&&reads==prev_reads+2);
+  }
+  {
+    max_decode_zoom=2; FixtureState retained;retained.viewport.zoom_index=2;
+    assert(EnsureCbzPreviewCache(&retained,0));
+    const auto*pixels=retained.current_source.bitmap.pixels.data();
+    fail_read=true;retained.viewport.zoom_index=6;int old=reads;
+    assert(EnsureCbzInteractiveCache(&retained,0));
+    assert(retained.current_source.bitmap.pixels.data()==pixels&&retained.failed_page==-1&&reads==old+1);
+    assert(EnsureCbzInteractiveCache(&retained,0)&&reads==old+1);
+    fail_read=false;
+  }
+  {
+    large_geometry=true;max_decode_zoom=4;
+    FixtureState lower;lower.viewport.zoom_index=4;
+    assert(EnsureCbzPreviewCache(&lower,0)&&lower.current_source.bitmap.width==500);
+    const auto*old=lower.current_source.bitmap.pixels.data();
+    const int initial=reads;lower.viewport.zoom_index=6;max_decode_zoom=3;
+    assert(EnsureCbzInteractiveCache(&lower,0)&&reads==initial+1);
+    assert(lower.current_source.bitmap.width==500&&lower.current_source.bitmap.pixels.data()==old&&lower.current_source.retained_zoom_index==6);
+    assert(EnsureCbzInteractiveCache(&lower,0)&&reads==initial+1);
+    // A genuinely better fallback still commits, even if not full density.
+    lower.current_source.retained_zoom_index=-1;max_decode_zoom=5;
+    assert(EnsureCbzInteractiveCache(&lower,0)&&reads==initial+2);
+    assert(lower.current_source.bitmap.width==750&&lower.current_source.zoom_index==5&&lower.current_source.requested_zoom_index==6&&lower.current_source.retained_zoom_index==-1);
+    assert(EnsureCbzInteractiveCache(&lower,0)&&reads==initial+2);
+    large_geometry=false;
+  }
+  max_decode_zoom=99;
+  puts("PASS same-page zoom read/decode failure and coarser successful fallback retain better source; improved fallback commits");
+
   // A failure on another page must not discard the usable page/source.
   max_decode_zoom=99;
   FixtureState errors;
@@ -224,6 +288,12 @@ int main() {
   assert((attempted_zooms == std::vector<int>{4, 3, 2, 1, 0}));
   assert(errors.last_error == "decode failed" && errors.current_source.page == 0);
   assert(errors.current_source.bitmap.pixels.data() == source);
+  errors.failed_page=-1;CbzDecodeRetryState()=false;attempted_zooms.clear();
+  assert(!EnsureCbzInteractiveCache(&errors,1));
+  fprintf(stderr,"permanent decode attempts=%zu (expected 1)\n",attempted_zooms.size());
+  assert((attempted_zooms==std::vector<int>{4}));
+  assert(errors.current_source.page==0&&errors.current_source.bitmap.pixels.data()==source);
+  CbzDecodeRetryState()=true;
   max_decode_zoom=99; errors.failed_page=-1; fail_scale=true;
   assert(!EnsureCbzPreviewCache(&errors, 1));
   assert(errors.current_source.page == 1 && errors.current_preview.page == 0);
@@ -255,6 +325,12 @@ int main() {
     fail_read=false;expected_input=nullptr;expected_transport=nullptr;shared_fixture.reset();
     delete o.sync_online_connection;o.sync_online_connection=nullptr;
     puts("PASS synchronous online cold/turn/resident/failure, exact immutable payload pointer, same bounded transport, no retained reader reference");
+    FixtureState noheap;noheap.archive_path="manga-online:/fixture.cbz";
+    host_cancel_reader=true;fail_nothrow_transport=true;
+    assert(!EnsureCbzSourceLoaded(&noheap,0,3));
+    assert(noheap.sync_online_connection==nullptr && noheap.last_error=="Page request cancelled");
+    host_cancel_reader=false;fail_nothrow_transport=false;
+    puts("PASS foreground cancellation retained if chapter transport allocation fails");
   }
 
 }

@@ -1,4 +1,5 @@
 #include "formats/common/jpeg_scan_utils.h"
+#include "shared/network_buffer_guard.h"
 
 namespace jpeg_scan_utils {
 namespace {
@@ -24,6 +25,24 @@ inline size_t ReadU16(const unsigned char *p) {
   return ((size_t)p[0] << 8) | (size_t)p[1];
 }
 
+// Baseline JPEG covers are common. Reject before allocating/partially
+// copying even a large APP header, but let the full progressive parser below
+// perform the final validation.
+bool HasProgressiveFrame(const unsigned char*data,size_t size){
+ size_t pos=2;
+ while(pos<size){
+  if(data[pos]!=kMarkerPrefix)return false;
+  while(pos+1<size && data[pos+1]==kMarkerPrefix)++pos;
+  if(size-pos<4)return false;
+  const unsigned char marker=data[pos+1];
+  if(marker==kSoi||marker==kEoi||marker==kSos||IsRestartMarker(marker)||marker==0x01||marker==0x00)return false;
+  const size_t length=ReadU16(data+pos+2);
+  if(length<2||length>size-pos-2)return false;
+  if(IsStartOfFrame(marker))return marker==kSofProgressiveHuffman;
+  pos+=2+length;
+ }
+ return false;
+}
 // Entropy-coded data ends at the first marker that is neither a stuffed zero
 // byte nor a restart marker. Returns `size` when the data runs to the end.
 size_t FindScanEnd(const unsigned char *data, size_t size, size_t pos) {
@@ -57,13 +76,28 @@ bool BuildProgressiveDcOnlyJpeg(const unsigned char *data, size_t size,
   if (!data || size < 4 || data[0] != kMarkerPrefix || data[1] != kSoi)
     return false;
 
+  if(!HasProgressiveFrame(data,size))return false;
   std::vector<unsigned char> result;
-  result.reserve(size / 4);
-  result.push_back(kMarkerPrefix);
-  result.push_back(kSoi);
+  // This optimization is optional. Refuse a copy under heap pressure and
+  // fall back to the original decoder instead of risking an allocator abort.
+  const size_t initial=std::min(size_t(128u*1024u),std::max(size_t(2),size/4));
+  if(!network_buffer_guard::Allow(0,initial,size,false))return false;
+  result.reserve(initial);
+  auto append=[&](const unsigned char*first,const unsigned char*last){
+   const size_t count=size_t(last-first);
+   if(result.size()>size||count>size-result.size())return false;
+   const size_t needed=result.size()+count;
+   if(needed>result.capacity()){
+    if(!network_buffer_guard::Allow(result.capacity(),needed,size,false))return false;
+    result.reserve(std::min(size,std::max(needed,result.capacity()*2)));
+   }
+   result.insert(result.end(),first,last);return true;
+  };
+  if(!append(data,data+2))return false;
 
   bool progressive = false;
   bool dropped_ac_scan = false;
+  bool end_seen = false;
   int component_count = 0;
   unsigned char component_ids[kMaxComponents] = {0, 0, 0, 0};
   bool component_has_dc[kMaxComponents] = {false, false, false, false};
@@ -77,16 +111,15 @@ bool BuildProgressiveDcOnlyJpeg(const unsigned char *data, size_t size,
     if (pos + 1 >= size)
       return false;
     const unsigned char marker = data[pos + 1];
-    if (marker == kEoi)
-      break;
+    if (marker == kEoi) {end_seen=true;break;}
     if (marker == kSoi || IsRestartMarker(marker) || marker == 0x01 ||
         marker == 0x00)
       return false; // not valid between segments of a single frame
 
-    if (pos + 4 > size)
+    if (size-pos < 4)
       return false;
     const size_t length = ReadU16(data + pos + 2);
-    if (length < 2 || pos + 2 + length > size)
+    if (length < 2 || length > size-pos-2)
       return false;
     const unsigned char *segment = data + pos;
     const size_t header_end = pos + 2 + length;
@@ -101,7 +134,7 @@ bool BuildProgressiveDcOnlyJpeg(const unsigned char *data, size_t size,
       for (int i = 0; i < component_count; ++i)
         component_ids[i] = segment[10 + 3 * i];
       progressive = true;
-      result.insert(result.end(), segment, data + header_end);
+      if(!append(segment,data+header_end))return false;
       pos = header_end;
       continue;
     }
@@ -118,7 +151,7 @@ bool BuildProgressiveDcOnlyJpeg(const unsigned char *data, size_t size,
       const size_t scan_end = FindScanEnd(data, size, header_end);
 
       if (spectral_start == 0) {
-        result.insert(result.end(), segment, data + scan_end);
+        if(!append(segment,data+scan_end))return false;
         if (approx_high == 0) {
           for (int s = 0; s < scan_components; ++s) {
             const unsigned char id = segment[5 + 2 * s];
@@ -135,18 +168,18 @@ bool BuildProgressiveDcOnlyJpeg(const unsigned char *data, size_t size,
     }
 
     // Tables, restart interval, APPn, COM and the like are kept verbatim.
-    result.insert(result.end(), segment, data + header_end);
+    if(!append(segment,data+header_end))return false;
     pos = header_end;
   }
 
-  if (!progressive || !dropped_ac_scan)
+  if (!progressive || !dropped_ac_scan || !end_seen)
     return false;
   for (int c = 0; c < component_count; ++c)
     if (!component_has_dc[c])
       return false;
 
-  result.push_back(kMarkerPrefix);
-  result.push_back(kEoi);
+  const unsigned char eoi[]={kMarkerPrefix,kEoi};
+  if(!append(eoi,eoi+2))return false;
   out->swap(result);
   return true;
 }

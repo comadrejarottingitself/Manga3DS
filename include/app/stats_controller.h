@@ -44,4 +44,5 @@ private:
   Book *cached_book_;
   std::string cached_key_;
   bool wait_release_;
+  uint64_t load_retry_at_=0;
 };

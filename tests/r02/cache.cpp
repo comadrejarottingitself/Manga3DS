@@ -12,8 +12,8 @@ static void NoLock(void*,int){}
 fz_locks_context g_mupdf_locks_ctx={nullptr,NoLock,NoLock};
 void InitMuPdfLocks(){}
 namespace manga_online {
-bool IsVirtual(const std::string&){return false;}
-bool Index(const std::string&,std::vector<CbzPageEntry>*){return false;}
+bool IsVirtual(const std::string&p){return p.compare(0,14,"manga-online:/")==0;}
+bool Index(const std::string&p,std::vector<CbzPageEntry>*,bool*memoryFailure){if(memoryFailure)*memoryFailure=p=="manga-online:/memory";return false;}
 bool Read(const CbzPageEntry&,std::vector<unsigned char>*,size_t,const std::atomic<bool>*,Connection*){return false;}
 bool ReadShared(const CbzPageEntry &entry,SharedBytes *out,size_t cap,const std::atomic<bool> *cancel,Connection *c){
  if(!out)return false;out->reset();std::vector<unsigned char> data;
@@ -24,6 +24,18 @@ bool ReadShared(const CbzPageEntry &entry,SharedBytes *out,size_t cap,const std:
 }
 #include "slot.inc"
 int main(){
+ // The actual CBZ archive adapter must distinguish a virtual index memory
+ // failure from malformed content; its diagnostic is consumed by parser.
+ {
+  CbzArchiveReader reader;std::vector<CbzPageEntry> rows;
+  assert(!reader.Index("manga-online:/memory",&rows)&&rows.empty());
+  fprintf(stderr,"virtual_low_heap_error=%s\n",GetLastCbzArchiveError());
+  assert(reader.IndexMemoryFailure()&&std::string(GetLastCbzArchiveError()).find("memory")!=std::string::npos);
+  assert(!reader.Index("manga-online:/invalid",&rows)&&rows.empty());
+  assert(!reader.IndexMemoryFailure()&&std::string(GetLastCbzArchiveError()).find("invalid")!=std::string::npos);
+  assert(reader.Index("tests/r02/Detalle.cbz",&rows)&&rows.size()==3&&!reader.IndexMemoryFailure()&&!GetLastCbzArchiveError()[0]);
+  puts("PASS virtual low-memory/invalid diagnostics and successful local retry");
+ }
  const std::string file="tests/r02/Detalle.cbz";
  std::vector<CbzPageEntry> entries;
  assert(IndexCbzArchiveEntries(file,&entries)&&entries.size()==3);

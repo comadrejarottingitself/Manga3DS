@@ -103,6 +103,8 @@ static void PresentCurrentFrameToBothBuffers(Text *presenter) {
   // software-rendered frame. Swapping twice without re-blitting would simply
   // alternate between a fresh fatal screen and a stale previous frame.
   for (int i = 0; i < 2; i++) {
+    if (g_early_apt_exiting || aptShouldClose() || !aptMainLoop())
+      return;
     if (presenter)
       presenter->BlitToFramebuffer(); // Blit to backbuffer before each swap.
     gfxFlushBuffers();  // Ensure the backbuffer is updated before swapping.
@@ -119,7 +121,7 @@ int halt(Text *presenter, int vblanks) {
   PresentCurrentFrameToBothBuffers(presenter);
 
   int timer = vblanks;
-  while (aptMainLoop()) {
+  while (!g_early_apt_exiting && !aptShouldClose() && aptMainLoop()) {
     hidScanInput(); // Updates the state of the input, must be called before
                     // reading keys.
     u32 kDown = hidKeysDown(); // Gets the keys that were just pressed in this
@@ -188,10 +190,25 @@ int main(int argc, char **argv) {
   boot_trace::Boot("before sd directories");
   InitializeSdDirectories();
   boot_trace::Boot("after sd directories");
-  extern void MangaBoot(bool);
+  extern bool MangaBoot(bool);
   boot_trace::Boot("before manga boot");
-  MangaBoot(is_new_3ds);
+  const bool mangaBootReady = MangaBoot(is_new_3ds);
   boot_trace::Boot("after manga boot");
+  // A close during splash must not initialize ROMFS or construct App/GSP
+  // objects after the OS has already requested exit. At this point only
+  // gfx, the screen-idle platform and our early APT hook are initialized.
+  if (!mangaBootReady || g_early_apt_exiting || aptShouldClose()) {
+    boot_trace::Boot("OS close during boot; skip app initialization");
+    if (g_early_apt_hook_installed) {
+      aptUnhook(&g_early_apt_hook_cookie);
+      g_early_apt_hook_installed = false;
+    }
+    screen_idle::ExitPlatform();
+    gfxExit();
+    extern void MangaRecordNormalExit(bool,bool);
+    MangaRecordNormalExit(true,true);
+    return 0;
+  }
   audit19::sessionInit(is_new_3ds);
 
   boot_trace::Boot("before romfsInit");
@@ -212,6 +229,10 @@ int main(int argc, char **argv) {
       app); // Set the global instance pointer for access in other modules.
   boot_trace::Boot("before entering main loop");
   int result = app->Run();
+  // Capture the OS close signal before application teardown changes lifecycle
+  // state. This is diagnostic only; it does not change APT/HOME behavior.
+  const bool appletExitBeforeShutdown =
+      g_early_apt_exiting || app->IsAppletExitRequested() || aptShouldClose();
   boot_trace::Boot("after main loop");
 
   boot_trace::Boot("before shutdown");
@@ -238,10 +259,10 @@ int main(int argc, char **argv) {
   }
 
   // If Run() returned early (error), wait for user
-  if (result != 0) {
+  if (result != 0 && !appletExitBeforeShutdown && !g_early_apt_exiting && !aptShouldClose()) {
     printf("\nPress START to exit.\n");
     PresentCurrentFrameToBothBuffers(NULL);
-    while (aptMainLoop()) {
+    while (!g_early_apt_exiting && !aptShouldClose() && aptMainLoop()) {
       hidScanInput();
       if (hidKeysDown() & KEY_START)
         break;
@@ -267,5 +288,7 @@ int main(int argc, char **argv) {
   boot_trace::Boot("after gfxExit");
   ShutdownTrace("SHUTDOWN returning normally");
   boot_trace::Boot("returning normally");
+  extern void MangaRecordNormalExit(bool,bool);
+  MangaRecordNormalExit(result==0,appletExitBeforeShutdown||g_early_apt_exiting);
   return 0;
 }

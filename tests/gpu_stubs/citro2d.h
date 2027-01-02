@@ -18,6 +18,10 @@ struct GpuBoundary {
       restores = 0, swaps = 0;
   int live_textures = 0, allocation_attempts = 0, fail_after = -1;
   bool fail_frame = false;
+  bool closed=false, inactive=false, no_framebuffer=false, close_on_frame_end=false;
+  int overridden_width=0,overridden_height=0,bad_copies=0,frame_syncs=0;
+  bool close_on_texinit=false,close_on_texcopy=false,suspend_on_flush=false,close_on_flush=false;
+  int post_gpu_calls=0;
   int target_max_textures = 1000;
   bool wide = false;
   size_t linear_free = 16u * 1024u * 1024u;
@@ -29,6 +33,9 @@ struct GpuBoundary {
   int slot = 0;
 };
 extern GpuBoundary gpu;
+inline bool aptShouldClose(){return gpu.closed;}
+inline bool aptIsActive(){return !gpu.inactive && !gpu.closed;}
+inline void CheckGpuActivity(){if(gpu.inactive||gpu.closed)++gpu.post_gpu_calls;}
 enum {
   GFX_TOP,
   GFX_LEFT,
@@ -80,16 +87,17 @@ struct C2D_DrawParams {
   float depth, angle;
 };
 inline bool C3D_Init(size_t) {
-  return true;
+  CheckGpuActivity();return true;
 }
 inline bool C2D_Init(size_t) {
-  return true;
+  CheckGpuActivity();return true;
 }
-inline void C2D_Prepare() {}
+inline void C2D_Prepare() {CheckGpuActivity();}
 inline void C2D_Fini() {}
 inline void C3D_Fini() {}
 inline C3D_RenderTarget *C3D_RenderTargetCreate(int w, int h, int,
                                                 C3D_DEPTHTYPE) {
+  CheckGpuActivity();
   if (gpu.live_textures > gpu.target_max_textures)
     return nullptr;
   auto *t = new C3D_RenderTarget;
@@ -108,7 +116,9 @@ inline bool C3D_FrameBegin(int flags) {
 inline void C3D_FrameEnd(int flags) {
   assert(flags == 0);
   ++gpu.full_flushes;
+  if(gpu.close_on_frame_end){gpu.closed=true;gpu.close_on_frame_end=false;}
 }
+inline void C3D_FrameSync(){++gpu.frame_syncs;}
 inline void C3D_FrameDrawOn(C3D_RenderTarget *) {}
 inline void C3D_DepthTest(bool, int, int) {}
 inline void C2D_TargetClear(C3D_RenderTarget *, u32) {}
@@ -146,26 +156,34 @@ inline void gfxSwapBuffers() {
 }
 inline u8 *gfxGetFramebuffer(int, int, u16 *w, u16 *h) {
   if (w)
-    *w = 240;
+    *w = gpu.overridden_width ? gpu.overridden_width : 240;
   if (h)
-    *h = gpu.wide ? 800 : 400;
-  return gpu.top[gpu.slot];
+    *h = gpu.overridden_height ? gpu.overridden_height : (gpu.wide ? 800 : 400);
+  return gpu.no_framebuffer ? nullptr : gpu.top[gpu.slot];
 }
-inline void GSPGPU_FlushDataCache(void *, size_t) {}
+inline void GSPGPU_FlushDataCache(void *, size_t) {
+  CheckGpuActivity();
+  if(gpu.suspend_on_flush){gpu.inactive=true;gpu.suspend_on_flush=false;}
+  if(gpu.close_on_flush){gpu.closed=true;gpu.close_on_flush=false;}
+}
 inline void GSPGPU_InvalidateDataCache(void *, size_t) {}
-inline void C3D_SyncDisplayTransfer(u32 *, u32, u32 *out, u32 dim, int) {
-  ++gpu.copies;
-  std::memset(out, 0x5a, (dim & 65535) * (dim >> 16) * 3);
+inline void C3D_SyncDisplayTransfer(u32 *, u32 srcDim, u32 *out, u32 dim, int) {
+  CheckGpuActivity();++gpu.copies;
+  if (!out || srcDim!=dim || gpu.closed || gpu.inactive) {++gpu.bad_copies;return;}
+  const auto tex=gpu.textures.find(out);
+  std::memset(out, 0x5a, tex==gpu.textures.end()?(dim & 65535) * (dim >> 16) * 3:tex->second);
 }
 inline void C3D_SyncTextureCopy(u32 *src, int, u32 *out, int, size_t size,
                                 int) {
-  gpu.transfers.push_back(size);
-  std::memcpy(out, src, size);
+  CheckGpuActivity();gpu.transfers.push_back(size);
+  if(!gpu.closed&&!gpu.inactive)std::memcpy(out, src, size);
+  if(gpu.close_on_texcopy){gpu.closed=true;gpu.close_on_texcopy=false;}
 }
 inline size_t linearSpaceFree() {
   return gpu.linear_free;
 }
 inline void *linearMemAlign(size_t bytes, size_t alignment) {
+  CheckGpuActivity();
   if (bytes > gpu.linear_free || bytes > gpu.max_linear_block)
     return nullptr;
   void *p = nullptr;
@@ -181,6 +199,7 @@ inline void linearFree(void *p) {
   std::free(p);
 }
 inline bool InitTex(C3D_Tex *t, int w, int h, bool vram) {
+  CheckGpuActivity();
   if (gpu.fail_after >= 0 && gpu.allocation_attempts++ >= gpu.fail_after)
     return false;
   const size_t size = (size_t)w * h * 2;
@@ -190,6 +209,7 @@ inline bool InitTex(C3D_Tex *t, int w, int h, bool vram) {
   *t = {p, w, h, vram};
   gpu.textures[p] = size;
   ++gpu.live_textures;
+  if(gpu.close_on_texinit){gpu.closed=true;gpu.close_on_texinit=false;}
   return true;
 }
 inline bool C3D_TexInitVRAM(C3D_Tex *t, int w, int h, int) {
@@ -198,9 +218,9 @@ inline bool C3D_TexInitVRAM(C3D_Tex *t, int w, int h, int) {
 inline bool C3D_TexInit(C3D_Tex *t, int w, int h, int) {
   return InitTex(t, w, h, false);
 }
-inline void C3D_TexSetFilter(C3D_Tex *, int, int) {}
-inline void C3D_TexSetWrap(C3D_Tex *, int, int) {}
-inline void C3D_TexFlush(C3D_Tex *) {}
+inline void C3D_TexSetFilter(C3D_Tex *, int, int) {CheckGpuActivity();}
+inline void C3D_TexSetWrap(C3D_Tex *, int, int) {CheckGpuActivity();}
+inline void C3D_TexFlush(C3D_Tex *) {CheckGpuActivity();}
 inline void C3D_TexDelete(C3D_Tex *t) {
   assert(gpu.textures.erase(t->data) == 1);
   --gpu.live_textures;

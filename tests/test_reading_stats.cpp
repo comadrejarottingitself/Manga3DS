@@ -342,7 +342,15 @@ static void TestRoundtripAndCorruption() {
   test::ExpectTrue("falls back to backup", rec.Load(path, bak));
   test::ExpectEqU("backup content", rec.SecondsOnDay(20792), 700);
 
-  // Everything corrupt: empty store, no crash.
+  // The valid backup was restored, preserving the corrupt primary separately.
+  test::ExpectTrue("restored store writable", rec.CanTrack());
+  Store restored;
+  test::ExpectTrue("restored primary", restored.Load(path, bak));
+  test::ExpectEqU("restored primary content", restored.SecondsOnDay(20792), 700);
+  // Everything corrupt: empty read-only store, no crash.
+  fp = fopen(path.c_str(), "wb");
+  fputs("garbage", fp);
+  fclose(fp);
   fp = fopen(bak.c_str(), "wb");
   fputs("garbage", fp);
   fclose(fp);
@@ -365,6 +373,32 @@ static void TestRoundtripAndCorruption() {
   Store h;
   test::ExpectFalse("bad counts", h.Parse((const unsigned char *)huge.data(), huge.size()));
   test::ExpectFalse("null", h.Parse(NULL, 0));
+
+  // Construct malformed but checksum-valid payloads, not just bad checksums.
+  auto repair = [](std::string &v) {
+    uint32_t len=(uint32_t)(v.size()-16), hash=2166136261u;
+    for(size_t i=16;i<v.size();i++)hash=(hash^(unsigned char)v[i])*16777619u;
+    for(int i=0;i<4;i++){v[8+i]=char(len>>(8*i));v[12+i]=char(hash>>(8*i));}
+  };
+  Store two;two.GetOrCreate("a");two.GetOrCreate("b");std::string duplicate;two.Serialize(&duplicate);
+  // 16-byte header + 20-byte totals/day count + 4-byte book count.
+  const size_t first=40, record=32;duplicate[first+record+2]='a';repair(duplicate);
+  test::ExpectFalse("duplicate keyed record",h.Parse((const unsigned char*)duplicate.data(),duplicate.size()));
+  test::ExpectEqU("reject duplicate clears partial books",h.BookCount(),0);
+  std::string partial;two.Serialize(&partial);partial.resize(first+record+2);partial[first+record]=char(0xff);partial[first+record+1]=char(0xff);repair(partial);
+  test::ExpectFalse("checksum valid missing declared record",h.Parse((const unsigned char*)partial.data(),partial.size()));
+  test::ExpectEqU("reject missing record clears partial books",h.BookCount(),0);
+
+  Store tooLarge;
+  for(unsigned i=0;i<2200;++i)tooLarge.GetOrCreate(std::to_string(i)+std::string(2040,'x'));
+  tooLarge.MarkDirty();
+  const std::string protect=dir+"/protected.bin";
+  test::ExpectTrue("save valid prior snapshot",r.Save(protect,protect+".tmp",protect+".bak"));
+  test::ExpectFalse("oversized stats save rejected",tooLarge.Save(protect,protect+".tmp",protect+".bak"));
+  Store still;test::ExpectTrue("prior valid stats preserved",still.Load(protect,protect+".bak"));
+  test::ExpectEqU("prior stats retained",still.total_seconds(),r.total_seconds());
+  test::ExpectTrue("oversized live stats remain dirty",tooLarge.dirty());
+  remove(protect.c_str());
 
   // A stale temp file from an interrupted write is ignored.
   fp = fopen(temp.c_str(), "wb");

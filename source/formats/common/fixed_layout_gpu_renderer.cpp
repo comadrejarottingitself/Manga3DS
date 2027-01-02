@@ -3,12 +3,21 @@
 #include "ui/text.h"
 #include "shared/debug_runtime_mode.h"
 #include "shared/fixed_layout_perf.h"
+#include "shared/network_buffer_guard.h"
 #include <citro2d.h>
 #include <algorithm>
 #include <new>
 #include <utility>
 
 namespace fixed_layout_gpu {
+namespace {
+constexpr size_t kGpuItemCap=63; // One citro2d object is the background.
+constexpr size_t kGpuMetadataReserve=64u*1024u;
+bool GpuAccepting(){return !aptShouldClose() && aptIsActive();}
+bool MetadataBudget(){
+  return network_buffer_guard::Allow(0,kGpuMetadataReserve,kGpuMetadataReserve,false);
+}
+}
 struct TextureCache::Impl {
   std::vector<fixed_layout_tiles::Tile> plan;
   std::vector<C3D_Tex> textures;
@@ -52,42 +61,51 @@ struct Renderer {
         generation(0), last_fb(nullptr) {}
 
   bool Ensure(Text *t) {
-    if (!t || debug_runtime::DisableFixedLayoutGpuRenderer() || init_failed)
+    if (!t || !GpuAccepting() || debug_runtime::DisableFixedLayoutGpuRenderer() || init_failed)
       return false;
     if (text && text != t)
+      return false;
+    const int height = t->IsWideTopScreenActive() ? 800 : 400;
+    if ((!initialized || !target || height != physical_height) && !MetadataBudget())
       return false;
     text = t;
     if (!initialized) {
       if (!C3D_Init(C3D_DEFAULT_CMDBUF_SIZE)) {
-        init_failed = true;
+        init_failed = GpuAccepting();
         return false;
       }
+      if (!GpuAccepting()) { C3D_Fini(); return false; }
       if (!C2D_Init(64)) {
         C3D_Fini();
-        init_failed = true;
+        init_failed = GpuAccepting();
         return false;
       }
+      if (!GpuAccepting()) { C2D_Fini(); C3D_Fini(); return false; }
       C2D_Prepare();
       initialized = true;
+      if (!GpuAccepting()) return false;
     }
-    const int height = t->IsWideTopScreenActive() ? 800 : 400;
     if (!target || height != physical_height) {
       ToSoftware(t, true);
       // This background will be replaced before the next draw. Release it
       // before reserving the larger contiguous Wide render target in VRAM.
       background.Reset();
-      if (target)
+      if (target) {
         C3D_RenderTargetDelete(target);
+        target = nullptr;
+      }
+      if (!GpuAccepting()) return false;
       target =
           C3D_RenderTargetCreate(240, height, GPU_RB_RGB8, C3D_DEPTHTYPE(-1));
       physical_height = height;
       sync = framebuffer_blit_utils::PhysicalFramebufferSyncState();
       last_fb = nullptr;
     }
-    return target != nullptr;
+    return target != nullptr && GpuAccepting();
   }
   // Background = the software top-screen buffer, drawn under every frame.
   bool PrepareBackground(Text *t) {
+    if (!GpuAccepting()) return false;
     const int color = t->GetColorMode(), orient = t->GetOrientation();
     const bool wide = t->IsWideTopScreenActive();
     if (!background.Valid() || color != bg_color || orient != bg_orientation ||
@@ -129,8 +147,14 @@ struct Renderer {
                                           cache.impl_->height, src, vp, dst,
                                           &quads))
       return false;
+    if (quads.size()>kGpuItemCap ||
+        !network_buffer_guard::Allow(items.capacity()*sizeof(Item),
+                                     quads.size()*sizeof(Item),
+                                     kGpuItemCap*sizeof(Item),false))
+      return false;
     if (!PrepareBackground(t))
       return false;
+    items.reserve(quads.size());
     items.clear();
     for (size_t i = 0; i < quads.size(); ++i) {
       const fixed_layout_tiles::Quad &q = quads[i];
@@ -140,15 +164,22 @@ struct Renderer {
                    q.x, q.y, q.width, q.height, &cache};
       items.push_back(item);
     }
+    if (!GpuAccepting()) {ToSoftware(t,true);return false;}
     Begin(t, turns);
     return true;
   }
   bool EnqueueTiles(Text *t, const void *owner, const TileDraw *draws,
                     size_t count, bool append) {
-    if (!draws || (!count && !append) || !Ensure(t) || !PrepareBackground(t))
+    if (!draws || (!count && !append) || count>kGpuItemCap || !Ensure(t))
       return false;
     if (append && !(active && pending))
       append = false;
+    const size_t needed=(append?items.size():0)+count;
+    if(needed>kGpuItemCap ||
+       !network_buffer_guard::Allow(items.capacity()*sizeof(Item),needed*sizeof(Item),
+                                    kGpuItemCap*sizeof(Item),false) ||
+       !PrepareBackground(t)) return false;
+    items.reserve(needed);
     if (!append)
       items.clear();
     for (size_t i = 0; i < count; ++i) {
@@ -163,6 +194,7 @@ struct Renderer {
     }
     if (items.empty())
       return false;
+    if (!GpuAccepting()) {ToSoftware(t,true);return false;}
     Begin(t, 0);
     return true;
   }
@@ -198,9 +230,27 @@ struct Renderer {
       }
     }
   }
+  // GSP can report a missing or stale physical destination during an APT
+  // transition or a screen-mode change. Never submit DMA to a null buffer or
+  // transfer an RGB8 target into incompatible physical geometry.
+  bool Destination(u8 *&fb, u16 &w, u16 &h) const {
+    fb = nullptr; w = h = 0;
+    if (aptShouldClose() || !aptIsActive() || !target ||
+        !target->frameBuf.colorBuf ||
+        (physical_height != 400 && physical_height != 800)) return false;
+    fb = gfxGetFramebuffer(GFX_TOP, GFX_LEFT, &w, &h);
+    return fb && w == 240 && h == physical_height &&
+           !aptShouldClose() && aptIsActive();
+  }
+  void InvalidateDestination() {
+    last_fb = nullptr;
+    sync = framebuffer_blit_utils::PhysicalFramebufferSyncState();
+  }
   bool Draw() {
     if (!pending)
       return true;
+    u16 w, h; u8 *fb;
+    if (!Destination(fb,w,h)) { InvalidateDestination(); return false; }
     if (items.empty() || !C3D_FrameBegin(0))
       return false;
     C2D_TargetClear(target, C2D_Color32(255, 255, 255, 255));
@@ -235,8 +285,13 @@ struct Renderer {
     C3D_FrameEnd(0);
     // Outside a frame this waits for rendering and transfer completion.
     // Even on a rejected draw, drain before a caller can free its textures.
-    u16 w, h;
-    u8 *fb = gfxGetFramebuffer(GFX_TOP, GFX_LEFT, &w, &h);
+    if (!Destination(fb,w,h)) {
+      // FrameEnd submitted commands; drain our own work before any texture
+      // can be released, but do not attempt a transfer to invalid screen RAM.
+      C3D_FrameSync();
+      InvalidateDestination();
+      return false;
+    }
     C3D_SyncDisplayTransfer(
         (u32 *)target->frameBuf.colorBuf, GX_BUFFER_DIM(240, physical_height),
         (u32 *)fb, GX_BUFFER_DIM(w, h),
@@ -263,8 +318,8 @@ struct Renderer {
       lastFailed=!Draw();
       return !lastFailed;
     }
-    u16 w, h;
-    u8 *fb = gfxGetFramebuffer(GFX_TOP, GFX_LEFT, &w, &h);
+    u16 w, h; u8 *fb;
+    if (!Destination(fb,w,h)) { InvalidateDestination(); return false; }
     const int slot =
         framebuffer_blit_utils::ResolvePhysicalFramebufferSlot(&sync, fb);
     if (!framebuffer_blit_utils::NeedsPhysicalFramebufferCopy(sync, slot,
@@ -288,7 +343,8 @@ struct Renderer {
       if (pending) {
         Draw();
       }
-      if (last_fb) {
+      u16 w, h; u8 *fb;
+      if (last_fb && Destination(fb,w,h)) {
         GSPGPU_InvalidateDataCache(last_fb, (u32)(240 * physical_height * 3));
         t->RestoreGpuTop(last_fb, physical_height, orientation);
       }
@@ -350,11 +406,17 @@ bool TextureCache::UploadImpl(Text *t, const uint16_t *pixels, size_t count,
     return true;
   if (attempted_ && generation_ == generation)
     return false;
+  // If a fresh plan/texture list cannot fit, keep the previous valid cache
+  // and do not mark this generation as permanently attempted.
+  if (!GpuAccepting() || width<=0 || height<=0 || (rgb ? !rgb->Valid() : !pixels) ||
+      !MetadataBudget()) return false;
   Reset();
   attempted_ = true;
   generation_ = generation;
-  if ((rgb ? !rgb->Valid() : !pixels) || !renderer.Ensure(t))
+  if ((rgb ? !rgb->Valid() : !pixels) || !renderer.Ensure(t)) {
+    if (!GpuAccepting()) attempted_ = false;
     return false;
+  }
   Impl *candidate = new (std::nothrow) Impl;
   if (!candidate)
     return false;
@@ -363,6 +425,7 @@ bool TextureCache::UploadImpl(Text *t, const uint16_t *pixels, size_t count,
       fixed_layout_tiles::BuildGrid(width, height, &candidate->plan, &bytes);
   candidate->width = width;
   candidate->height = height;
+  if (ok) candidate->textures.reserve(candidate->plan.size());
   u16 *staging = nullptr;
   // Group adjacent Morton chunks in a bounded staging allocation. Copies stay
   // synchronous: the same buffer is never overwritten before DMA completes.
@@ -371,18 +434,20 @@ bool TextureCache::UploadImpl(Text *t, const uint16_t *pixels, size_t count,
   size_t staging_bytes = std::min(bytes, max_staging);
   const uint64_t started = fixed_perf::Now();
   for (size_t i = 0; ok && i < candidate->plan.size(); ++i) {
+    if (!GpuAccepting()) {ok=false;break;}
     const fixed_layout_tiles::Tile &tile = candidate->plan[i];
     C3D_Tex tex = {};
     const size_t size = (size_t)tile.tex_width * tile.tex_height * 2;
     const bool vram =
         C3D_TexInitVRAM(&tex, tile.tex_width, tile.tex_height, GPU_RGB565);
     if (!vram &&
-        (linearSpaceFree() < size + 1024u * 1024u ||
+        (!GpuAccepting() || linearSpaceFree() < size + 1024u * 1024u ||
          !C3D_TexInit(&tex, tile.tex_width, tile.tex_height, GPU_RGB565))) {
       ok = false;
       break;
     }
     candidate->textures.push_back(tex);
+    if (!GpuAccepting()) {ok=false;break;}
     if (vram && !staging) {
       if (linearSpaceFree() < staging_bytes + 1024u * 1024u)
         staging_bytes = std::min(bytes, min_staging);
@@ -391,40 +456,49 @@ bool TextureCache::UploadImpl(Text *t, const uint16_t *pixels, size_t count,
         break;
       }
       staging = (u16 *)linearMemAlign(staging_bytes, 128);
-      if (!staging && staging_bytes > min_staging) {
+      if (!staging && staging_bytes > min_staging && GpuAccepting()) {
         staging_bytes = min_staging;
         staging = (u16 *)linearMemAlign(staging_bytes, 128);
       }
-      if (!staging) {
+      if (!staging || !GpuAccepting()) {
         ok = false;
         break;
       }
     }
     const size_t chunk_pixels = vram ? staging_bytes / 2 : size / 2;
     for (size_t first = 0; ok && first < size / 2; first += chunk_pixels) {
+      if (!GpuAccepting()) {ok=false;break;}
       const size_t n = std::min(chunk_pixels, size / 2 - first);
       u16 *dst = vram ? staging : (u16 *)tex.data + first;
       ok = rgb ? fixed_layout_tiles::SwizzleRgb8Chunk(tile, *rgb, first, n, dst)
                : fixed_layout_tiles::SwizzleChunk(tile, pixels, count, stride,
                                                    width, height, first, n, dst);
+      if (!GpuAccepting()) {ok=false;break;}
       if (ok && vram) {
         GSPGPU_FlushDataCache(staging, n * 2);
+        if (!GpuAccepting()) {ok=false;break;}
         C3D_SyncTextureCopy((u32 *)staging, 0, (u32 *)((u16 *)tex.data + first),
                             0, n * 2, 8);
+        if (!GpuAccepting()) {ok=false;break;}
       }
     }
+    if (!ok || !GpuAccepting()) {ok=false;break;}
     C3D_TexSetFilter(&candidate->textures.back(), GPU_LINEAR, GPU_LINEAR);
+    if (!GpuAccepting()) {ok=false;break;}
     C3D_TexSetWrap(&candidate->textures.back(), GPU_CLAMP_TO_EDGE,
                    GPU_CLAMP_TO_EDGE);
+    if (!GpuAccepting()) {ok=false;break;}
     if (!vram)
       C3D_TexFlush(&candidate->textures.back());
+    if (!GpuAccepting()) {ok=false;break;}
   }
   if (staging)
     linearFree(staging);
   fixed_perf::Record(this, -1, -1, "gpu.upload", fixed_perf::Now() - started,
                      ok ? 1 : 0, bytes, width, height);
-  if (!ok) {
+  if (!ok || !GpuAccepting()) {
     delete candidate;
+    if (!GpuAccepting()) attempted_ = false;
     return false;
   }
   impl_ = candidate;
@@ -453,10 +527,11 @@ void TileTexture::Reset() {
   impl_ = nullptr;
 }
 bool TileTexture::Create(Text *t, int width, int height) {
-  Reset();
-  if (width < 8 || height < 8 || (width & (width - 1)) ||
-      (height & (height - 1)) || !renderer.Ensure(t))
+  if (!GpuAccepting() || width < 8 || height < 8 || width>1024 || height>1024 ||
+      (width & (width - 1)) || (height & (height - 1)) ||
+      !MetadataBudget() || !renderer.Ensure(t))
     return false;
+  Reset();
   Impl *i = new (std::nothrow) Impl;
   if (!i)
     return false;
@@ -465,22 +540,26 @@ bool TileTexture::Create(Text *t, int width, int height) {
   i->tex = C3D_Tex();
   const size_t size = (size_t)width * height * 2;
   i->vram = C3D_TexInitVRAM(&i->tex, width, height, GPU_RGB565);
-  if (!i->vram && (linearSpaceFree() < size + 1024u * 1024u ||
+  if (!i->vram && (!GpuAccepting() || linearSpaceFree() < size + 1024u * 1024u ||
                    !C3D_TexInit(&i->tex, width, height, GPU_RGB565))) {
     delete i;
     return false;
   }
+  if (!GpuAccepting()) {C3D_TexDelete(&i->tex);delete i;return false;}
   C3D_TexSetFilter(&i->tex, GPU_LINEAR, GPU_LINEAR);
+  if (!GpuAccepting()) {C3D_TexDelete(&i->tex);delete i;return false;}
   C3D_TexSetWrap(&i->tex, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
+  if (!GpuAccepting()) {C3D_TexDelete(&i->tex);delete i;return false;}
   impl_ = i;
   return true;
 }
 bool TileTexture::UploadHardware(const void *linear, int width, int height) {
-  if (!impl_ || !linear || width != impl_->width || height != impl_->height ||
+  if (!GpuAccepting() || !impl_ || !linear || width != impl_->width || height != impl_->height ||
       ((uintptr_t)linear & 15))
     return false;
   const uint64_t started = fixed_perf::Now();
   GSPGPU_FlushDataCache(const_cast<void *>(linear), (size_t)width * height * 3);
+  if (!GpuAccepting()) return false;
   // Linear RGB8 rows in, 8x8-tiled (Morton) RGB565 out: the layout the PICA
   // texture unit samples. No vertical flip: row 0 stays texture row 0, exactly
   // as the CPU swizzle writes it.
@@ -493,11 +572,11 @@ bool TileTexture::UploadHardware(const void *linear, int width, int height) {
           GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB565) |
           GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO));
   fixed_perf::Record(this, -1, -1, "gpu.upload_hw", fixed_perf::Now() - started,
-                     1, (size_t)width * height * 2, width, height);
-  return true;
+                     GpuAccepting() ? 1 : 0, (size_t)width * height * 2, width, height);
+  return GpuAccepting();
 }
 bool TileTexture::UploadRgb8(const raster_image::Rgb8View &source) {
-  if (!impl_ || !source.Valid() || source.width != impl_->width ||
+  if (!GpuAccepting() || !impl_ || !source.Valid() || source.width != impl_->width ||
       source.height != impl_->height)
     return false;
   const uint64_t started = fixed_perf::Now();
@@ -510,8 +589,9 @@ bool TileTexture::UploadRgb8(const raster_image::Rgb8View &source) {
   if (!impl_->vram) {
     ok = fixed_layout_tiles::SwizzleRgb8Chunk(tile, source, 0, total,
                                               (u16 *)impl_->tex.data);
-    if (ok)
+    if (ok && GpuAccepting())
       C3D_TexFlush(&impl_->tex);
+    if (!GpuAccepting()) ok=false;
   } else {
     const size_t chunk = std::min<size_t>(total, 16u * 1024u);
     u16 *staging = linearSpaceFree() > chunk * 2 + 1024u * 1024u
@@ -519,12 +599,16 @@ bool TileTexture::UploadRgb8(const raster_image::Rgb8View &source) {
                        : nullptr;
     ok = staging != nullptr;
     for (size_t first = 0; ok && first < total; first += chunk) {
+      if (!GpuAccepting()) {ok=false;break;}
       const size_t n = std::min(chunk, total - first);
       ok = fixed_layout_tiles::SwizzleRgb8Chunk(tile, source, first, n, staging);
+      if (!GpuAccepting()) {ok=false;break;}
       if (ok) {
         GSPGPU_FlushDataCache(staging, n * 2);
+        if (!GpuAccepting()) {ok=false;break;}
         C3D_SyncTextureCopy((u32 *)staging, 0,
                             (u32 *)((u16 *)impl_->tex.data + first), 0, n * 2, 8);
+        if (!GpuAccepting()) {ok=false;break;}
       }
     }
     if (staging)
@@ -535,7 +619,8 @@ bool TileTexture::UploadRgb8(const raster_image::Rgb8View &source) {
   return ok;
 }
 void *AllocLinearScratch(size_t bytes) {
-  if (linearSpaceFree() < bytes + 1024u * 1024u)
+  if (!GpuAccepting() || bytes>SIZE_MAX-1024u*1024u ||
+      linearSpaceFree() < bytes + 1024u * 1024u)
     return nullptr;
   return linearMemAlign(bytes, 128);
 }
@@ -564,9 +649,11 @@ bool WillDraw(const Text *t) {
 bool NeedsPresent(Text *t) {
   if (!Active(t))
     return false;
+  u16 w, h; u8 *fb;
+  if (!renderer.Destination(fb,w,h))
+    return false;
   if (renderer.pending)
     return true;
-  u8 *fb = gfxGetFramebuffer(GFX_TOP, GFX_LEFT, nullptr, nullptr);
   const int slot = framebuffer_blit_utils::ResolvePhysicalFramebufferSlot(
       &renderer.sync, fb);
   return framebuffer_blit_utils::NeedsPhysicalFramebufferCopy(

@@ -20,6 +20,8 @@
 #include "book/book.h"
 #include "book/page.h"
 #include "menus/chapter_menu_utils.h"
+#include "menus/cbz_chapter_menu_budget.h"
+#include "ui/button.h"
 #include "shared/debug_log.h"
 #include "shared/string_utils.h"
 #include "shared/text_unicode_utils.h"
@@ -479,13 +481,32 @@ void ChapterMenu::BuildEntries(Book *book, Text *text,
   DBG_LOGF(status_reporter, "INDEX build fmt=%d tocq=%d entries=%u pages=%u",
            (int)book->format, (int)book->GetTocQuality(),
            (unsigned)chapters.size(), (unsigned)book->GetPageCount());
+  const bool exact_cbz = book->IsCbz() && book->GetTocQuality() == TOC_QUALITY_STRONG;
+  entry_levels.clear();
+  if (exact_cbz) {
+    // ComicInfo resolves exact page positions. No duplicate title list or
+    // approximate-page cache is needed for these entries.
+    std::vector<std::string>().swap(entry_titles);
+    std::vector<int>().swap(approx_page_cache);
+  }
+  if (book->IsCbz() &&
+      !cbz_chapter_menu_budget::Allow(chapters, sizeof(Button))) {
+    labels.clear();
+    pages.clear();
+    std::vector<std::string>().swap(entry_titles);
+    std::vector<u16>().swap(entry_pages);
+    std::vector<u8>().swap(entry_levels);
+    std::vector<int>().swap(approx_page_cache);
+    SetHeaderTitle(m3::readercopy::Current(true, "Not enough memory"));
+    return; // empty index retains the normal Back footer
+  }
   labels.reserve(chapters.size());
   pages.reserve(chapters.size());
-  entry_titles.reserve(chapters.size());
+  if (!exact_cbz) {
+    entry_titles.reserve(chapters.size());
+    approx_page_cache.reserve(chapters.size());
+  }
   entry_pages.reserve(chapters.size());
-  approx_page_cache.reserve(chapters.size());
-
-  entry_levels.clear();
   entry_levels.reserve(chapters.size());
   for (const auto &ch : chapters) {
     // The whole title is kept: the list wraps it and sizes the row for it.
@@ -493,10 +514,26 @@ void ChapterMenu::BuildEntries(Book *book, Text *text,
     labels.push_back(ch.level > 0 ? "- " + ch.title : ch.title);
     entry_levels.push_back(ch.level);
     pages.push_back(ch.page);
-    entry_titles.push_back(ch.title);
     entry_pages.push_back(ch.page);
-    approx_page_cache.push_back(-1);
+    if (!exact_cbz) {
+      entry_titles.push_back(ch.title);
+      approx_page_cache.push_back(-1);
+    }
   }
+}
+
+void ChapterMenu::ReleaseBeforeLeave() {
+  if (!current_book_ || !current_book_->IsCbz())
+    return;
+  // The reader can immediately need decoder/GPU buffers for the selected page.
+  // The index is rebuilt on entry, so retaining its rows only consumes heap.
+  ReleaseRows();
+  std::vector<std::string>().swap(entry_titles);
+  std::vector<u16>().swap(entry_pages);
+  std::vector<u8>().swap(entry_levels);
+  std::vector<int>().swap(approx_page_cache);
+  std::string().swap(approx_query_);
+  approx_pending_ = false;
 }
 
 int ChapterMenu::EntryIndent(size_t index) const {
@@ -513,6 +550,8 @@ bool ChapterMenu::ResolveTargetPage(u16 index, u16 *page_out) {
   Book *book = current_book_;
   if (!book)
     return true;
+  if (book->IsCbz() && book->GetTocQuality() == TOC_QUALITY_STRONG)
+    return true; // exact ComicInfo page; no approximate title search
   if (index >= entry_titles.size() || index >= entry_pages.size() ||
       index >= approx_page_cache.size()) {
     DBG_LOGF(status_reporter,

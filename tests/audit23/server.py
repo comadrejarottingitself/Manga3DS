@@ -58,6 +58,15 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = urlsplit(self.path).path
         count = log_request_path(path)
+        if path == "/search-fixture/empty":
+            self.send_bytes(b"<html><body>No results found</body></html>", 200, "text/html")
+            return
+        if path == "/search-fixture/challenge":
+            self.send_bytes(b"<html><title>Just a moment...</title><script>cf-chl-xyz</script></html>", 200, "text/html")
+            return
+        if path == "/search-fixture/failure":
+            self.send_bytes(b"temporarily unavailable", 503, "text/plain")
+            return
         if path.startswith("/chapter/"):
             name = path[len("/chapter/"):]
             if name=="stall20":

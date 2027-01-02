@@ -1,3 +1,4 @@
+#include "manga_audit19.h"
 #include "shared/fixed_layout_perf.h"
 #include "formats/cbz/cbz_document.h"
 
@@ -7,6 +8,7 @@
 #include "manga_online.h"
 #include "book/cover_layout_constants.h"
 #include "formats/cbz/cbz_archive.h"
+#include "formats/cbz/cbz_chapter_import.h"
 #include "formats/cbz/cbz_decode.h"
 #include "formats/cbz/cbz_worker.h"
 #include "formats/djvu/djvu_document.h"
@@ -99,25 +101,18 @@ bool IndexCbzEntriesWithLog(Book *book, const char *path,
   return false;
 }
 
-void LoadCbzChaptersFromComicInfo(Book *book,
-                                  const std::vector<CbzPageEntry> &entries,
-                                  const std::vector<CbzComicInfoBookmark> &bookmarks) {
-  if (!book || entries.empty())
-    return;
+} // namespace
 
-  for (const CbzComicInfoBookmark &bm : bookmarks) {
-    if (bm.image_index >= 0 && (size_t)bm.image_index < entries.size())
-      book->AddChapter((u16)bm.image_index, bm.title);
-  }
-
-  if (!book->GetChapters().empty()) {
-    book->SetTocConfidence(
-        TOC_QUALITY_STRONG,
-        (u16)std::min<size_t>(book->GetChapters().size(), 65535), 0, 0);
+void Book::ImportCbzChapters(std::vector<CbzComicInfoBookmark> &bookmarks,
+                             size_t page_count) {
+  // A chapter list is optional; the page index remains usable even if
+  // allocating a separate chapter vector would exhaust the reader reserve.
+  cbz_chapter_import::Move(bookmarks, page_count, chapters);
+  if (!chapters.empty()) {
+    SetTocConfidence(TOC_QUALITY_STRONG,
+        (u16)std::min<size_t>(chapters.size(), 65535), 0, 0);
   }
 }
-
-} // namespace
 
 bool Book::HasLocalWebpIndex() const {
 #if defined(M3_COVER_CODECS)
@@ -148,13 +143,25 @@ void Book::ResetCbzState() {
   cbz_state = NULL;
 }
 
-void Book::InitCbzView(const std::string &archive_path,
-                       const std::vector<CbzPageEntry> &entries,
+bool Book::InitCbzView(const std::string &archive_path,
+                       std::vector<CbzPageEntry> &&entries,
                        bool is_new_3ds, CbzArchiveReader *reader,
                        DjvuDocument *djvu) {
   ResetCbzState();
 
-  cbz_state = new CbzState();
+  // The reader state and retained archive identity allocate independently
+  // of the page index. Preflight both before using the last heap margin.
+  if (!djvu) {
+    if (archive_path.size() > SIZE_MAX - sizeof(CbzState) - 65) return false;
+    const size_t charge = sizeof(CbzState) + archive_path.size() + 65;
+    if (!network_buffer_guard::Allow(0, charge, charge, false)) {
+      audit19::allocFailure("cbz_state", charge, "reserve");
+      return false;
+    }
+  }
+
+  cbz_state = new (std::nothrow) CbzState();
+  if (!cbz_state) { audit19::allocFailure("cbz_state",sizeof(CbzState),"out_of_memory"); return false; }
 
   const pdf_view_utils::DevicePolicy policy =
       pdf_view_utils::GetDevicePolicy(is_new_3ds);
@@ -164,8 +171,10 @@ void Book::InitCbzView(const std::string &archive_path,
     cbz_state->archive_reader.Swap(*reader);
   // DjVu books reuse this viewer; the state takes ownership of the document.
   cbz_state->djvu = djvu;
-  cbz_state->entries = entries;
-  cbz_state->page_count = (u16)std::min<size_t>(entries.size(), 65535);
+  // The parsed index belongs exclusively to this view. Transfer ownership
+  // rather than duplicating every path and the full vector on Old 3DS.
+  cbz_state->entries = std::move(entries);
+  cbz_state->page_count = (u16)std::min<size_t>(cbz_state->entries.size(), 65535);
   cbz_state->is_new_3ds = is_new_3ds;
   cbz_state->viewport.max_zoom_index = policy.max_zoom_index;
   cbz_state->viewport.zoom_index = policy.default_zoom_index;
@@ -173,6 +182,7 @@ void Book::InitCbzView(const std::string &archive_path,
   cbz_state->viewport.center_y = 0.5f;
 
   InitCbzWorker(cbz_state);
+  return true;
 }
 
 uint8_t ParseCbzFile(Book *book, const char *path) {
@@ -180,25 +190,31 @@ uint8_t ParseCbzFile(Book *book, const char *path) {
     return 255;
 
   const uint64_t perf_open_start = fixed_perf::Now();
+  const size_t length = std::strlen(path);
+  if (length > SIZE_MAX - 65 ||
+      !network_buffer_guard::Allow(0, length + 65, length + 65, false))
+    return BOOK_ERR_MEMORY;
+  const std::string archive_path(path);
   CbzArchiveReader reader;
   std::vector<CbzComicInfoBookmark> bookmarks;
   std::vector<CbzPageEntry> entries;
-  if (!reader.Index(path, &entries, &bookmarks)) {
+  if (!reader.Index(archive_path, &entries, &bookmarks)) {
     DBG_LOGF_CAT(book->GetStatusReporter(), DBG_LEVEL_WARN, DBG_CAT_RENDER,
                  "CBZ open failed path=%s reason=%s", path,
                  GetLastCbzArchiveError());
     fixed_perf::Document(book, "CBZ_OPEN", path);
     fixed_perf::Record(book, -1, -1, "cbz.index_zip", fixed_perf::Now()-perf_open_start, 0);
-    return BOOK_ERR_CORRUPT;
+    return reader.IndexMemoryFailure()?BOOK_ERR_MEMORY:BOOK_ERR_CORRUPT;
   }
   const uint64_t perf_index_us = fixed_perf::Now()-perf_open_start;
 
   book->ClearChapters();
   book->ClearTocConfidence();
 
-  LoadCbzChaptersFromComicInfo(book, entries, bookmarks);
+  book->ImportCbzChapters(bookmarks, entries.size());
 
-  book->InitCbzView(path, entries, DetectCbzNew3ds(), &reader);
+  if (!book->InitCbzView(archive_path, std::move(entries), DetectCbzNew3ds(), &reader))
+    return BOOK_ERR_MEMORY;
 
 #ifdef DSLIBRIS_DEBUG
   if (debug_runtime::ForceSynchronousCbzDecode() && book->GetStatusReporter()) {
@@ -234,7 +250,7 @@ int cbz_extract_cover(Book *book, const std::string &cbzpath) {
 
   std::vector<unsigned char> bytes;
   if (!reader.Read(cbzpath, entries[0], &bytes,
-                                format_limits::kMaxCbzCoverEntryBytes)) {
+                                format_limits::SafeLocalCbzEntryBytes(manga_reader::options().modern()))) {
     return 3;
   }
 

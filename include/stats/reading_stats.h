@@ -107,7 +107,7 @@ class Store {
   // Seconds per page of one book, 0 when unknown.
   static uint32_t SecondsPerPage(const BookStats &b);
 
-  void SetFinished(const std::string &key, bool finished, uint32_t wall);
+  bool SetFinished(const std::string &key, bool finished, uint32_t wall);
 
   uint32_t total_seconds() const { return total_seconds_; }
   uint32_t total_pages() const { return total_pages_; }
@@ -127,6 +127,8 @@ class Store {
   // Primary file first, then the backup; a corrupt file is skipped.
   // Returns true when a file was parsed. Missing files give an empty store.
   bool Load(const std::string &path, const std::string &backup);
+  bool CanTrack() const { return disk_ready_; }
+  bool NeedsLoadRetry() const { return load_retry_; }
   // Atomic: temp file, then rename (keeps a backup of the previous file).
   bool Save(const std::string &path, const std::string &temp,
             const std::string &backup);
@@ -139,6 +141,9 @@ class Store {
   uint32_t total_sessions_;
   uint32_t best_streak_;
   bool dirty_;
+  bool disk_ready_=true,load_retry_=false,parse_deferred_=false,primary_known_=false;
+  std::string tracked_path_;
+  size_t primary_size_=0;uint64_t primary_hash_=0;
 };
 
 // What the tracker needs to know about the displayed book each frame.
@@ -183,6 +188,7 @@ class SessionTracker {
   bool flush_requested_;
   bool retry_pending_;
   uint64_t retry_at_ms_;
+  uint64_t start_retry_ms_=0;
   uint64_t last_input_ms_;
   uint64_t last_tick_ms_;
   uint64_t last_page_ms_;

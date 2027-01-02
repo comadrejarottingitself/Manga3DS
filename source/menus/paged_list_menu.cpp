@@ -66,6 +66,17 @@ PagedListMenu::~PagedListMenu() {
   buttons.clear();
 }
 
+void PagedListMenu::ReleaseRows() {
+  for (auto *button : buttons)
+    delete button;
+  std::vector<Button *>().swap(buttons);
+  std::vector<u16>().swap(target_pages);
+  std::vector<u16>().swap(page_sizes);
+  selected = page = 0;
+  pagesize = 7;
+  dirty = false;
+}
+
 void PagedListMenu::LayoutFooterButtons() {
   buttonprev->Move(6, LIST_FOOTER_Y);
   buttonprev->Resize(68, 22);
@@ -451,6 +462,7 @@ void PagedListMenu::ActivateSelected() {
   // Chapter/bookmark jumps are undoable with the reader's back action.
   if (!book->IsFixedLayout() && target_page != book->GetPosition())
     book->GetNavBackStack().Push((u16)book->GetPosition());
+  ReleaseBeforeLeave();
   m3::legacyWebpResume().navigated(book->GetFileName(),book->GetPosition(),target_page,book->GetPageCount());
   book->SetPosition(target_page);
   context_.ShowCurrentBookView();
@@ -520,6 +532,7 @@ void PagedListMenu::Back() {
   const bool from_book_settings = context_.IsBookSettingsContext();
   DBG_LOGF(status_reporter, "LIST back title=%s from_book_ctx=%d",
            header_title.c_str(), from_book_settings ? 1 : 0);
+  ReleaseBeforeLeave();
   if (from_book_settings) {
     context_.ShowSettingsView(true);
     return;

@@ -50,17 +50,42 @@ int main(){
  for(bool alias:{false,true})for(bool projection:{false,true})eq(cases,a,m,alias,projection);
  mt19937 rng(17313);
  const vector<string> keys={"a","A","b","bc","takopi-s-original-sin","takopii-no-genzai","unrelated-2",string(500,'q'),"","."};
+ #ifdef M3_HISTORY_GROUP_INDEX_BASELINE
+ for(int t=0;t<300;++t){
+#else
  for(int t=0;t<400;++t){
+#endif
   List v;map<string,string> map1,map2;
-  for(unsigned i=0,n=rng()%60;i<n;++i){
+  #ifdef M3_HISTORY_GROUP_INDEX_BASELINE
+  unsigned n=(t%2==0?128+rng()%300:rng()%60);
+#else
+  unsigned n=rng()%60;
+#endif
+  for(unsigned i=0;i<n;++i){
    if(!v.empty()&&rng()%5==0)v.push_back(v[rng()%v.size()]);
    else if(rng()%5==0)v.push_back(cases[14+rng()%4]);
    else{auto x=u(rng()%7,keys[rng()%keys.size()],rng()%6);if(rng()%5==0)x+="/";v.push_back(x);}
   }
-  if(!v.empty())for(unsigned i=0,n=rng()%45;i<n;++i){auto x=v[rng()%v.size()],y=v[rng()%v.size()];map1[x]=y;if(rng()%2)map2[y]=x;}
+  #ifdef M3_HISTORY_GROUP_INDEX_BASELINE
+  n=(t%2==0?100+rng()%180:rng()%45);
+#else
+  n=rng()%45;
+#endif
+  if(!v.empty())for(unsigned i=0;i<n;++i){auto x=v[rng()%v.size()],y=v[rng()%v.size()];map1[x]=y;if(rng()%2)map2[y]=x;}
   for(bool alias:{false,true})for(bool projection:{false,true})eq(v,map1,map2,alias,projection);
  }
+#ifdef M3_HISTORY_GROUP_INDEX_BASELINE
+ List pressure;map<string,string> edges;
+ for(int i=0;i<256;++i)pressure.push_back(u(i%2,"pressure-"+to_string(i/2),i));
+ network_buffer_guard::TestAvailableBytes().store(network_buffer_guard::kSpareHeapBytes);
+ for(bool alias:{false,true})for(bool projection:{false,true})eq(pressure,a,edges,alias,projection);
+ network_buffer_guard::TestAvailableBytes().store(UINT64_MAX);
+ for(bool alias:{false,true})for(bool projection:{false,true})eq(pressure,a,edges,alias,projection);
+ puts("PASS 256 paired row low-heap fallback and retry");
+ puts("PASS 1204 exact randomized/adversarial history projection cases including 600 large, aliases and owner/exists traces");
+#else
  puts("PASS 1604 exact randomized/adversarial groupedHistory/history12 cases, local/deletion projection, alias maps, exact owner/exists/load traces");
+#endif
  for(int n:{240,1000})for(int mode=0;mode<3;++mode){
   List v;map<string,string> m;
   for(int i=0;i<n;++i){

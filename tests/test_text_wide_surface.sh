@@ -4,8 +4,12 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 source "$ROOT/tests/test_build.sh"
 TASK_TMP="$(mktemp -d)"
 trap 'rm -rf "$TASK_TMP"' EXIT
-if ! pkg-config --exists freetype2; then
-  echo 'SKIP: wide surface integration needs host FreeType headers'
+if [ -n "${MANGA_HOST_FREETYPE_HEADERS:-}" ] && [ -f "$MANGA_HOST_FREETYPE_HEADERS/ft2build.h" ]; then
+  FT_FLAGS=(-I"$MANGA_HOST_FREETYPE_HEADERS")
+elif pkg-config --exists freetype2; then
+  read -ra FT_FLAGS <<< "$(pkg-config --cflags freetype2)"
+else
+  echo 'SKIP: wide surface integration needs FreeType headers'
   exit 77
 fi
 # Keep actual Text, surface and blitter owners. Extract only the existing
@@ -18,8 +22,8 @@ if [ "$(uname -s)" = Darwin ]; then
 else
   DEAD_STRIP=-Wl,--gc-sections
 fi
-build_test test_text_wide_surface -- -D__3DS__ -ffunction-sections -fdata-sections "$DEAD_STRIP" \
-  $(pkg-config --cflags freetype2) -I"$TASK_TMP" \
+build_test test_text_wide_surface -- -D__3DS__ -DMANGA_NETWORK_BUFFER_TEST -ffunction-sections -fdata-sections "$DEAD_STRIP" \
+  "${FT_FLAGS[@]}" -I"$TASK_TMP" \
   -I"$ROOT/tests/stubs/wide_surface" -I"$ROOT/include" \
   "$ROOT/tests/test_text_wide_surface.cpp" \
   "$ROOT/source/ui/text.cpp" "$ROOT/source/ui/text_screen_surface.cpp" \

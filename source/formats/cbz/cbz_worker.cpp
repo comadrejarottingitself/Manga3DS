@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <utility>
 #include <cstdio>
+#include <new>
 #include "shared/path_constants.h"
 #include "manga_online.h"
 
@@ -34,7 +35,7 @@ bool BuildCbzSlotFromPage(const std::string &archive_path,
                           int top_width, int top_height,
                           int bottom_width, int bottom_height,
                           Book::CbzState::AdjacentSlot *out, const std::atomic<bool> *cancelFlag, manga_online::Connection *connection,Book::CbzState::CbzWorker &job,
-                          fz_context **decode_context = nullptr, CbzArchiveReader *archive_reader = nullptr) {
+                          fz_context **decode_context = nullptr, CbzArchiveReader *archive_reader = nullptr,bool modern=true) {
   u64 stamp=osGetTime();
   if(audit19::logging23() && manga_online::IsVirtual(archive_path))audit19::readerLog("page_link",page_index,"url_id=%08x",audit19::urlId(entry.path));
   if (!out || page_index < 0)
@@ -42,33 +43,35 @@ bool BuildCbzSlotFromPage(const std::string &archive_path,
 
   fixed_perf::Timer perf_read(&entry, page_index, zoom_index, "cbz.prefetch_read_zip");
   std::vector<unsigned char> archive_bytes;
-  manga_online::SharedBytes online_bytes;
+  manga_online::EncodedBytes online_bytes;
   const std::vector<unsigned char> *bytes_ptr = nullptr;
   if (manga_online::IsVirtual(archive_path)) {
-    if (!manga_online::ReadShared(entry, &online_bytes,
+    if (!manga_online::ReadEncoded(entry, &online_bytes,
                                   format_limits::kMaxCbzPageEntryBytes,
                                   cancelFlag, connection)) {
       perf_read.End(0);
       return false;
     }
-    bytes_ptr = online_bytes.get();
-  } else if (!(archive_reader ? archive_reader->Read(archive_path, entry, &archive_bytes, format_limits::kMaxCbzPageEntryBytes)
-                                           : ReadCbzArchiveEntryBytes(archive_path, entry, &archive_bytes, format_limits::kMaxCbzPageEntryBytes))) {
+    bytes_ptr = online_bytes.vec.get();
+  } else if (!(archive_reader ? archive_reader->Read(archive_path, entry, &archive_bytes, format_limits::SafeLocalCbzEntryBytes(modern))
+                                           : ReadCbzArchiveEntryBytes(archive_path, entry, &archive_bytes, format_limits::SafeLocalCbzEntryBytes(modern)))) {
     perf_read.End(0);
     return false;
   } else {
     bytes_ptr = &archive_bytes;
   }
-  if (!bytes_ptr) {
+  const unsigned char* raw=online_bytes.text?online_bytes.data():nullptr;
+  if (!bytes_ptr&&!raw) {
     perf_read.End(0);
     return false;
   }
-  const std::vector<unsigned char> &bytes = *bytes_ptr;
+  const std::vector<unsigned char> &bytes = bytes_ptr?*bytes_ptr:archive_bytes;
+  const size_t encoded_size=raw?online_bytes.size():bytes.size();
   if(cancelFlag && cancelFlag->load())return false;
   job.received17.store(true);
   job.read17=osGetTime()-stamp;stamp=osGetTime();
-  audit19::eventf("worker_read",page_index,"bytes=%lu read_ms=%llu",(unsigned long)bytes.size(),(unsigned long long)job.read17);
-  perf_read.End(1, bytes.size());
+  audit19::eventf("worker_read",page_index,"bytes=%lu read_ms=%llu",(unsigned long)encoded_size,(unsigned long long)job.read17);
+  perf_read.End(1, encoded_size);
   fixed_perf::Timer perf_decode(&entry, page_index, zoom_index, "cbz.prefetch_decode");
 
   CbzDecodedPage decoded;
@@ -77,29 +80,32 @@ bool BuildCbzSlotFromPage(const std::string &archive_path,
   for (int try_zoom = decode_zoom_index; try_zoom >= 0; --try_zoom) {
     if(cancelFlag && cancelFlag->load())return false;
     const bool online = manga_online::IsVirtual(archive_path);
-    const bool ok = decode_context
-        ? DecodeCbzPageImageWithContext(bytes, try_zoom, top_width, top_height,
+    const bool ok = raw
+        ? (decode_context?DecodeCbzPageImageFromMemoryWithContext(raw,encoded_size,try_zoom,top_width,top_height,&decoded,decode_context,nullptr,online):
+                          DecodeCbzPageImageFromMemory(raw,encoded_size,try_zoom,top_width,top_height,&decoded,online))
+        : (decode_context?DecodeCbzPageImageWithContext(bytes, try_zoom, top_width, top_height,
                                         &decoded, decode_context, nullptr, online)
-        : DecodeCbzPageImage(bytes, try_zoom, top_width, top_height, &decoded, online);
+                         :DecodeCbzPageImage(bytes, try_zoom, top_width, top_height, &decoded, online));
     if (ok) {
       decode_zoom_index = try_zoom;
       decoded_ok = true;
       break;
     }
+    if (!CbzDecodeCanRetryLowerZoom()) break;
   }
   if(cancelFlag && cancelFlag->load())return false;
   job.decode17=osGetTime()-stamp;stamp=osGetTime();
-  perf_decode.End(decoded_ok ? 1 : 0, bytes.size(), decoded.source_bitmap.width, decoded.source_bitmap.height);
-  audit19::eventf(decoded_ok?"worker_decode":"worker_decode_failure",page_index,"decode_ms=%llu w=%d h=%d bytes=%lu",(unsigned long long)job.decode17,decoded.source_bitmap.width,decoded.source_bitmap.height,(unsigned long)bytes.size());
+  perf_decode.End(decoded_ok ? 1 : 0, encoded_size, decoded.source_bitmap.width, decoded.source_bitmap.height);
+  audit19::eventf(decoded_ok?"worker_decode":"worker_decode_failure",page_index,"decode_ms=%llu w=%d h=%d bytes=%lu",(unsigned long long)job.decode17,decoded.source_bitmap.width,decoded.source_bitmap.height,(unsigned long)encoded_size);
   if (!decoded_ok){
-    audit19::memory("decode_failure",page_index,"bytes",bytes.size(),-1);
+    audit19::memory("decode_failure",page_index,"bytes",encoded_size,-1);
     return false;
   }
 
   // DecodedPage owns its pixels, and DecodeCbz clears the MuPDF store
   // before returning. Release compressed input before allocating preview
   // and interactive samples, which otherwise coexist on every worker job.
-  const size_t compressed_bytes = bytes.size();
+  const size_t compressed_bytes = encoded_size;
   // Online payloads come from the shared cache; dropping the local reference
   // releases only the reader's reference, while the cache keeps one copy.
   online_bytes.reset();
@@ -209,8 +215,8 @@ void CbzWorkerThreadFunc(void *arg) {
 
     ResetCbzAdjacentSlot(&w->result_slot);
     if(w->compressed_only){
-      manga_online::SharedBytes bytes;
-      w->job_result=manga_online::ReadShared(w->job_entry, &bytes, format_limits::kMaxCbzPageEntryBytes, &w->cancel);
+      manga_online::EncodedBytes bytes;
+      w->job_result=manga_online::ReadEncoded(w->job_entry, &bytes, format_limits::kMaxCbzPageEntryBytes, &w->cancel);
     } else w->job_result = BuildCbzSlotFromPage(
         w->job_archive_path, w->job_entry, w->job_page_index,
         w->job_zoom_index, w->job_max_zoom,
@@ -330,7 +336,7 @@ bool LoadCbzBookViewPartner(Book::CbzState *s, int page,
           s->viewport.zoom_index, s->viewport.max_zoom_index,
           partner_w, partner_h,
           s->target_bottom_width, s->target_bottom_height, out, NULL, NULL,
-          job, &s->decode_context, &s->archive_reader)) {
+          job, &s->decode_context, &s->archive_reader,s->is_new_3ds)) {
     s->failed_page = page;
     s->last_error = GetLastCbzDecodeError();
     ResetCbzAdjacentSlot(out);
@@ -365,7 +371,7 @@ bool LoadCbzOfflinePrefetchSlot(Book::CbzState *s, int page,
           s->viewport.zoom_index, s->viewport.max_zoom_index,
           target_w, target_h,
           s->target_bottom_width, s->target_bottom_height, out, NULL, NULL,
-          job, &s->decode_context, &s->archive_reader)) {
+          job, &s->decode_context, &s->archive_reader,s->is_new_3ds)) {
     s->failed_page = page;
     s->last_error = GetLastCbzDecodeError();
     ResetCbzAdjacentSlot(out);
@@ -392,8 +398,8 @@ void aheadRun13(void* ptr){
   if(a.stop.load())return;
   if(!a.busy.load())continue;
   {
-   manga_online::SharedBytes data;
-   a.ok=manga_online::ReadShared(a.entry,&data,3u*1024u*1024u,&a.cancel,&connection);
+   manga_online::EncodedBytes data;
+   a.ok=manga_online::ReadEncoded(a.entry,&data,3u*1024u*1024u,&a.cancel,&connection);
   }
   a.busy.store(false);
  }
@@ -472,7 +478,8 @@ void InitCbzWorker(Book::CbzState *cbz_state) {
     return;
   cbz_state->worker_init_attempted = true;
 
-  Book::CbzState::CbzWorker *w = new Book::CbzState::CbzWorker();
+  Book::CbzState::CbzWorker *w = new (std::nothrow) Book::CbzState::CbzWorker();
+  if (!w) { audit19::allocFailure("cbz_worker",sizeof(Book::CbzState::CbzWorker),"out_of_memory"); return; }
   LightEvent_Init(&w->submit_event, RESET_STICKY);
   LightEvent_Init(&w->done_event, RESET_STICKY);
 

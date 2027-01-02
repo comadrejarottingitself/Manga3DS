@@ -1,6 +1,7 @@
 #include "formats/common/zip_read_utils.h"
 
 #include <climits>
+#include "shared/network_buffer_guard.h"
 
 namespace zip_read_utils {
 namespace {
@@ -11,6 +12,11 @@ struct ScopedCurrentZipEntry {
   bool Open() {
     opened = (unzOpenCurrentFile(uf) == UNZ_OK);
     return opened;
+  }
+
+  int CloseChecked() {
+    if(!opened)return UNZ_PARAMERROR;
+    opened=false;return unzCloseCurrentFile(uf);
   }
 
   ~ScopedCurrentZipEntry() {
@@ -39,6 +45,9 @@ bool ReadOpenedCurrentEntryBinary(unzFile uf,
   size_t total = 0;
   // Sized entries can inflate straight into their final storage. Keep the
   // streaming tail for callers without metadata or an outdated size hint.
+  if(!network_buffer_guard::Allow(out->capacity(),reserve_bytes,max_bytes,false)){
+    SetError(error_message,"zip entry buffer unavailable");return false;
+  }
   out->resize(reserve_bytes);
   while (total < reserve_bytes) {
     const int n = unzReadCurrentFile(uf, out->data() + total,
@@ -68,6 +77,13 @@ bool ReadOpenedCurrentEntryBinary(unzFile uf,
       out->clear();
       SetError(error_message, "zip entry exceeded size limit while reading");
       return false;
+    }
+    const size_t needed=total+(size_t)n;
+    if(needed>out->capacity()){
+      if(!network_buffer_guard::Allow(out->capacity(),needed,max_bytes,false)){
+        out->clear();SetError(error_message,"zip entry buffer unavailable");return false;
+      }
+      out->reserve(std::min(max_bytes,std::max(needed,out->capacity()*2)));
     }
     out->insert(out->end(), buf, buf + n);
     total += (size_t)n;
@@ -107,9 +123,12 @@ bool ReadCurrentEntryBinary(unzFile uf, unsigned long uncompressed_size,
     return false;
   }
 
-  return ReadOpenedCurrentEntryBinary(uf, out, max_bytes,
-                                      (size_t)uncompressed_size,
-                                      error_message);
+  if(!ReadOpenedCurrentEntryBinary(uf,out,max_bytes,(size_t)uncompressed_size,error_message))return false;
+  const int closed=current.CloseChecked();
+  if(out->size()!=(size_t)uncompressed_size||closed!=UNZ_OK){
+    out->clear();SetError(error_message,closed==UNZ_CRCERROR?"zip entry CRC mismatch":"zip entry size or close mismatch");return false;
+  }
+  return true;
 }
 
 bool ReadEntryBinary(unzFile uf, const std::string &path,
@@ -141,7 +160,9 @@ bool ReadEntryBinary(unzFile uf, const std::string &path,
     return false;
   }
 
-  return ReadOpenedCurrentEntryBinary(uf, out, max_bytes, 0, error_message);
+  if(!ReadOpenedCurrentEntryBinary(uf,out,max_bytes,0,error_message))return false;
+  if(current.CloseChecked()!=UNZ_OK){out->clear();SetError(error_message,"zip entry CRC or close mismatch");return false;}
+  return true;
 }
 
 } // namespace zip_read_utils

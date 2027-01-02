@@ -137,6 +137,13 @@ endif
 $(OUT)/source/fitz/memento.o : source/fitz/memento.c
 	$(CC_CMD) $(WARNING_CFLAGS) $(LIB_CFLAGS) $(THIRD_CFLAGS) -DMEMENTO_MUPDF_HACKS
 
+# Native measurement showed a gain for grayscale/palette PNGs with exact
+# decoded pixels. Limit O3 to the PNG decoder; other core units showed no
+# useful general benefit and one 16-bit case regressed.
+ifneq ($(findstring -D__3DS__,$(XCFLAGS)),)
+$(OUT)/source/fitz/load-png.o: CFLAGS += -O3
+endif
+
 $(OUT)/source/%.o : source/%.c
 	$(CC_CMD) $(WARNING_CFLAGS) -Wdeclaration-after-statement $(LIB_CFLAGS) $(THIRD_CFLAGS)
 

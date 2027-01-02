@@ -35,6 +35,9 @@ struct Book::CbzState {
     int page;
     int zoom_index;
     int requested_zoom_index;
+    // A failed denser zoom may use the last valid same-page samples until
+    // the reader explicitly changes zoom again.
+    int retained_zoom_index;
     int original_width;
     int original_height;
     CbzBitmap bitmap;
@@ -42,7 +45,7 @@ struct Book::CbzState {
     fixed_layout_gpu::TextureCache gpu;
 
     PageBitmap()
-        : page(-1), zoom_index(-1), requested_zoom_index(-1), original_width(0),
+        : page(-1), zoom_index(-1), requested_zoom_index(-1), retained_zoom_index(-1), original_width(0),
           original_height(0), bitmap(), generation(0), gpu() {}
   };
 
@@ -150,6 +153,7 @@ struct Book::CbzState {
   bool worker_init_attempted;
   bool preload_pending;
   int failed_page;
+  int permanent_failed_page; // exact local entry, not network/heap failure
   int logged_failed_page;
   std::string last_error;
   bool gpu_draw_failed = false;
@@ -194,7 +198,7 @@ struct Book::CbzState {
         current_source(),
         current_preview(), preview_panel(), current_interactive(), prev_slot(), next_slot(),
         worker(NULL), worker_init_attempted(false), preload_pending(false),
-        failed_page(-1), logged_failed_page(-1), last_error(),
+        failed_page(-1), permanent_failed_page(-1), logged_failed_page(-1), last_error(),
         dual_screen_active(false), dual_logged_page(-1),
         dual_logged_zoom(-1), dual_logged_ready(false),
         dual_wait_page(-1), dual_wait_ms(0), offline_cache_mode(false),

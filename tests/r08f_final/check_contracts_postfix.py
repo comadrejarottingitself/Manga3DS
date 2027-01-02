@@ -92,7 +92,7 @@ if "writeSyncedText(otmp" not in manga or "writeSyncedText(tmp" not in manga or 
     errors.append("F4 atomicReplace double sync/fsync contract changed")
 if "if(callback)callback();" not in opts or "if(mark)mark();" not in opts:
     errors.append("F4 finishReturn ordering changed")
-if "deferReturnPersist15" not in manga or "submitReturn(job)" not in manga:
+if "deferReturnPersist15" not in manga or "submitReturn(std::move(job))" not in manga:
     errors.append("F4 deferred return submission missing")
 if "persistShutdownMain" not in manga or "persistDrainAllMain(false)" not in manga:
     errors.append("F4 drain points missing")
@@ -100,7 +100,7 @@ ex = manga[manga.find("static bool persistExecutor15"):manga.find("static manga_
 for forbidden in ("memo04", "sharedProgCache", "sharedProgLastText", "pageIndexPersisted05", "audit19::"):
     if forbidden in ex:
         errors.append(f"F4 worker executor touches main container: {forbidden}")
-for needle in ("MangaStop15(){m3::persistShutdownMain();", "drainReturn", "shutdown(std::vector"):
+for needle in ("MangaStop15(){m3::persistBeforeShutdown15();", "drainReturn", "shutdown(std::vector"):
     if needle not in manga + writer:
         errors.append(f"F4 missing {needle}")
 if "MangaDrainPersist15" not in lifecycle or "MangaDrainPersist15" not in loop:

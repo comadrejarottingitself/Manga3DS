@@ -14,14 +14,21 @@ string idof(const string&u){
 string thumb(const string&u){return paths::GetCacheBaseDir()+"/m"+idof(u)+".rgb";}
 string reliableAlternateFor(const string&u);
 void remember(string file,string u,string chapter="",bool deferLibrarySave=false){
- owners[file]=u;
  const string key="ref"+idof(file);
  const List record=chapter.empty()?List{u}:List{u,chapter};
  // Existing downloaded chapters already have this ref; skip sync/backup/
  // rename only for a complete and byte-identical primary, never a fallback.
  // Keep the existing Return-job ordering even if there is no ref write.
  persistDrainReturnMain();
- if(!fileMatchesText(path(key),serializeList15(record)))save(key,record);
+ if(!fileMatchesText(path(key),serializeList15(record))&&!save(key,record)){
+  // An unreadable SD or a possible filename hash collision must not create
+  // a contradictory owner in RAM/the unified library. The CBZ itself is
+  // still available in the SD tab; a subsequent open can retry the ref.
+  const auto prior=load(key);
+  if(!prior.empty())owners[file]=prior.front();else owners.erase(file);
+  audit19::httpf("ref_write persisted=0\n");return;
+ }
+ owners[file]=u;
  libraryDownload(file,u,chapter,deferLibrarySave);
 }
 string owner(string s){
@@ -236,17 +243,20 @@ bool installCover(const string &u,Pixels &pix){
  pendingWrites[u]=pix;
  makeRoomForArt(u);art[u]=move(pix);return true;
 }
-bool decodeCover(string u,const string&bytes,bool existingLocal=false){
+bool decodeCoverBytes(const string&u,const unsigned char* bytes,size_t size,bool existingLocal=false){
  Pixels pix,high;
  // Local first-page recovery already reads and decodes the original image
  // on this path. Reuse that RGB raster; no additional SD read, network or
  // full decode. WebP would need another decode, so skip optional quality
  // on this synchronous legacy path.
  bool enhance=existingLocal&&heroCover.selected(u)&&
-  !(bytes.size()>=12&&bytes.compare(0,4,"RIFF")==0&&bytes.compare(8,4,"WEBP")==0);
- if(!makeThumbnail(bytes,pix,enhance?&high:nullptr)||!installCover(u,pix))return false;
+  !(bytes&&size>=12&&memcmp(bytes,"RIFF",4)==0&&memcmp(bytes+8,"WEBP",4)==0);
+ if(!makeThumbnailBytes(bytes,size,pix,enhance?&high:nullptr)||!installCover(u,pix))return false;
  if(enhance)heroCover.publish(u,high);
  return true;
+}
+bool decodeCover(const string&u,const string&bytes){
+ return decodeCoverBytes(u,reinterpret_cast<const unsigned char*>(bytes.data()),bytes.size());
 }
 void cacheRead(const string&u){
  if(art.count(u)){ages[u]=++sequence;return;}
@@ -368,6 +378,7 @@ struct Decoder12{
 size_t receiveCover(char*ptr,size_t size,size_t n,void*data){
  string &s=*static_cast<string*>(data);
  if(!policy::WithinResponseLimit(s,size,n,policy::kMaxCoverBytes))return 0;
+ if(!network_buffer_guard::Allow(s.capacity(),s.size()+size*n,policy::kMaxCoverBytes,true))return 0;
  s.append(ptr,size*n);return size*n;
 }
 struct CoverRetry12 {
@@ -400,11 +411,15 @@ struct Loader{
 #endif
   return false;
  }
- void clear(){
+ void clear(bool keepPayload=false){
   finish(true);
   completed=false;completedRc=CURLE_OK;
   if(queued){queued=false;attempted.erase(key);}
-  if(h){attempted.erase(key);if(m)curl_multi_remove_handle(m,h);curl_easy_cleanup(h);h=nullptr;}}
+  if(h){attempted.erase(key);if(m)curl_multi_remove_handle(m,h);curl_easy_cleanup(h);h=nullptr;}
+  // No transport or decoder still owns data after finish/cleanup above.
+  // Explicit cancellation is a memory boundary, unlike normal cover polling.
+  if(!keepPayload)string().swap(data);
+ }
  ~Loader(){clear();if(ownsMulti&&m)curl_multi_cleanup(m);}
  bool tick(Network&net,bool home,bool homeK,const string&other,const string&third,bool busy,bool remangaHome=false,bool mangalibHome=false){
   if(decoding)return finish(false);
@@ -489,7 +504,8 @@ struct Loader{
   if(!ok){audit19::coverf("cover_http open_id=%llu kind=%s id=%s curl=%d status=%ld bytes=%lu new=%ld dns_ms=%ld connect_ms=%ld tls_ms=%ld total_ms=%ld\n",(unsigned long long)audit19::currentId(),metadata?"detail":key[0]=='@'?"feed":"image",idof(key).c_str(),(int)rc,status,(unsigned long)data.size(),conns,long(dns*1000),long(tcp*1000),long(tls*1000),long(total*1000));}
   metric(ok?"http":"http_error",key,started);
   const bool dnsFailure=rc==CURLE_COULDNT_RESOLVE_HOST;
-  clear();
+  // Transfer completed; retain bytes until parsing/decoding finishes.
+  clear(ok);
   if(heroOnly&&!ok)return false; // quality-only failures never change URLs or baseline retry policy
   if(dnsFailure && retry.dnsRetried.insert(key).second){
    retry.retryAfter[key]=osGetTime()+1500;
@@ -651,7 +667,7 @@ bool recoverLocalCover(const string &file){
  std::vector<CbzPageEntry> entries;std::vector<unsigned char> bytes;
  string full=paths::GetBookDir()+"/"+file;
  if(!IndexCbzArchiveEntries(full,&entries)||entries.empty()||!ReadCbzArchiveEntryBytes(full,entries.front(),&bytes,policy::kMaxResponseBytes))return false;
- if(bytes.size()<=policy::kMaxCoverBytes && (bytes.size()<8 || memcmp(bytes.data()+4,"ftyp",4)) && decodeCover(u,string(bytes.begin(),bytes.end()),true))return true;
+ if(bytes.size()<=policy::kMaxCoverBytes && (bytes.size()<8 || memcmp(bytes.data()+4,"ftyp",4)) && decodeCoverBytes(u,bytes.data(),bytes.size(),true))return true;
  CbzDecodedPage page; CbzBitmap small;
  if(!DecodeCbzPageImage(bytes,0,policy::kThumbWidth,policy::kThumbHeight,&page)||
     !ScaleCbzBitmap(page.source_bitmap,policy::kThumbWidth,policy::kThumbHeight,true,&small))return false;
@@ -668,9 +684,9 @@ Progress12 readProgress(const string &file){
  if(file.empty())return p;
  auto v=load("page"+idof(file));
  // 3 lines: legacy marker. 4 lines: marker + save stamp (R08E3).
- if(v.size()>=3&&v[0]==file){
-  long n=strtol(v[1].c_str(),nullptr,10),total=strtol(v[2].c_str(),nullptr,10);
-  if(n>=0&&n<total&&total<=65535){p.page=n;p.count=total;}
+ unsigned long long n=0,total=0,stamp=0;
+ if(parsePageRows15(v,"page"+idof(file),n,total,stamp)&&v[0]==file){
+  p.page=(int)n;p.count=(int)total;
  }
  return p;
 }
@@ -758,34 +774,50 @@ static void nvRecordUiPaint(int context,uint32_t start){
   m=NVUiMetrics();
  }
 }
-void present(){gfxFlushBuffers();gfxSwapBuffers();manga_reader::options().finishReturn();}
+void present(){if(stop||!aptMainLoop()){stop=true;return;}gfxFlushBuffers();gfxSwapBuffers();manga_reader::options().finishReturn();}
 void gridPredict18(const string &,const string &,bool);
 void gridCancel18();
 bool gridBusy19();
 // ---- R10-MULTIDOWNLOAD: persistent queue and sequential manager ----
 // The queue stores only provider/chapter URLs (metadata, no page data). One
 // global file keeps entries for several series; each series has its own rows.
+enum class QueueRead03{Missing,Valid,Invalid};
+static bool queueItemValid03(const multidownload::QueueItem&it);
+static QueueRead03 readQueue03(const string&name,string&text,vector<multidownload::QueueItem>&out){const string file=path(name);if(!readAllText(file,text,(size_t)multidownload::kMaxQueueItems*2050+32)){struct stat st{};errno=0;return stat(file.c_str(),&st)!=0&&errno==ENOENT?QueueRead03::Missing:QueueRead03::Invalid;}if(!multidownload::DecodeQueueStrict(text,out))return QueueRead03::Invalid;for(const auto&it:out)if(!queueItemValid03(it))return QueueRead03::Invalid;return QueueRead03::Valid;}
+static bool queueItemValid03(const multidownload::QueueItem&it){return multidownload::ValidQueueItem(it)&&providerOf(it.parent)&&series(it.parent,base(it.parent))&&providerOf(it.chapter)==providerOf(it.parent)&&chapterOf(it.chapter,it.parent);}
+static bool queueReadForWrite03(vector<multidownload::QueueItem>&all,string&text,bool&primary){auto p=readQueue03("downqueue",text,all);primary=p==QueueRead03::Valid;if(primary)return true;if(p==QueueRead03::Invalid)return false;auto b=readQueue03("downqueue.old",text,all);return b==QueueRead03::Missing||b==QueueRead03::Valid;}
 static bool replaceQueueForParent(const string &parent,const vector<multidownload::QueueItem> &remaining){
- vector<multidownload::QueueItem> all=multidownload::DecodeQueue([&](){
-  string text;if(!readAllText(path("downqueue"),text))readAllText(path("downqueue.old"),text);return text;
- }());
- vector<multidownload::QueueItem> out;
- for(const auto &it:all)if(it.parent!=parent)out.push_back(it);
- for(const auto &it:remaining)out.push_back(it);
- const string text=multidownload::EncodeQueue(out);
- if(text.empty()){
-  remove(path("downqueue").c_str());remove(path("downqueue.old").c_str());remove(path("downqueue.new").c_str());
-  return true;
- }
- return atomicReplace(path("downqueue"),text);
+ vector<multidownload::QueueItem> all,out;string old;bool primary=false;if(!queueReadForWrite03(all,old,primary)||!multidownload::ReplaceParentStrict(all,parent,remaining,out))return false;
+ for(const auto&it:out)if(!queueItemValid03(it))return false;
+ const string text="M3QUEUE\t1\n"+multidownload::EncodeQueue(out);if(primary&&old==text)return true;
+ persistDrainReturnMain();if(primary&&!fileMatchesText(path("downqueue"),old))return false;if(!primary&&fileExists(path("downqueue")))return false;
+ return atomicReplace(path("downqueue"),text)&&fileMatchesText(path("downqueue"),text);
 }
-static vector<multidownload::QueueItem> loadQueueForParent(const string &parent){
- string text;if(!readAllText(path("downqueue"),text))readAllText(path("downqueue.old"),text);
- auto all=multidownload::DecodeQueue(text);
- vector<multidownload::QueueItem> out;
- for(const auto &it:all)if(it.parent==parent)out.push_back(it);
- return out;
+static vector<multidownload::QueueItem> loadQueueForParent(const string &parent,bool*unreadable=nullptr){
+ if(unreadable)*unreadable=false;string text;vector<multidownload::QueueItem> all,out;bool primary=false;if(!queueReadForWrite03(all,text,primary)){if(unreadable)*unreadable=true;return {};}
+ for(const auto&it:all)if(it.parent==parent&&queueItemValid03(it))out.push_back(it);return out;
 }
+// A corrupt primary is never replaced automatically. A fully readable valid
+// backup may be recovered on explicit request while keeping both original
+// damaged bytes and the backup intact; a failed step cannot erase the backup.
+static bool queueRecoveryData03(string&bad,string&good){
+ vector<multidownload::QueueItem> discarded,backup;
+ if(readQueue03("downqueue",bad,discarded)!=QueueRead03::Invalid||!fileMatchesText(path("downqueue"),bad)||readQueue03("downqueue.old",good,backup)!=QueueRead03::Valid)return false;
+ for(const auto&it:backup)if(!queueItemValid03(it))return false;
+ return true;
+}
+static bool recoverQueueBackup03(){
+ string bad,good;if(!queueRecoveryData03(bad,good))return false;
+ const string file=path("downqueue"),tmp=file+".recover",damaged=file+".corrupt";
+ struct stat st{};errno=0;if(stat(damaged.c_str(),&st)==0||errno!=ENOENT)return false;
+ errno=0;if(stat(tmp.c_str(),&st)==0){if(!S_ISREG(st.st_mode))return false;}else if(errno!=ENOENT)return false;
+ persistDrainReturnMain();if(!fileMatchesText(file,bad)||!fileMatchesText(file+".old",good))return false;
+ if(!writeSyncedText(tmp,good)||!fileMatchesText(tmp,good))return false;
+ if(rename(file.c_str(),damaged.c_str())!=0){remove(tmp.c_str());return false;}
+ if(rename(tmp.c_str(),file.c_str())!=0){rename(damaged.c_str(),file.c_str());remove(tmp.c_str());return false;}
+ return fileMatchesText(file,good)&&fileMatchesText(file+".old",good)&&fileMatchesText(damaged,bad);
+}
+static bool queueWarningShown03=false;
 static bool querySdFree(uint64_t &freeBytes,uint64_t &totalBytes){
  freeBytes=0;totalBytes=0;
 #ifdef __3DS__
@@ -799,10 +831,15 @@ static unsigned long long queueFreeKiB(uint64_t freeBytes){return (unsigned long
 // Saves ref<id> per chapter immediately, batches libraryV2 once per queue,
 // avoids redundant cover recovery for the same series, dynamically adjusts
 // free-space estimates, and releases the reusable write buffer on exit.
+#if defined(MANGA_NETWORK_BUFFER_TEST)
+// Deterministic host-only transfer fault injection: the actual queue state
+// machine and rendering run normally; production always uses downloadImpl.
+static DownloadResult (*testQueueAttempt03)()=nullptr;
+#endif
 static void runMultiDownload(Network &net,const string &parent,vector<multidownload::QueueItem> input){
  vector<multidownload::QueueItem> remaining;
  for(const auto &it:input){
-  if(!multidownload::ValidQueueItem(it)||it.parent!=parent)continue;
+  if(!queueItemValid03(it)||it.parent!=parent)continue;
   bool dup=false;for(const auto &r:remaining)if(r.chapter==it.chapter){dup=true;break;}
   if(!dup)remaining.push_back(it);
   if((int)remaining.size()>=multidownload::kMaxQueueItems)break;
@@ -824,7 +861,7 @@ static void runMultiDownload(Network &net,const string &parent,vector<multidownl
   notice(err);
   return;
  }
- replaceQueueForParent(parent,remaining);
+ if(!replaceQueueForParent(parent,remaining)){downloadTouchCancel=false;cancel=false;notice(tr("No se pudo guardar la cola. Comprueba la SD."));return;}
  const auto qcfg=download_pipeline::PipelineConfig::ForDevice(deviceNew3DS,providerLog(providerOf(parent)));
  audit19::httpf("download_queue event=start env=%s mode=%s in_flight=%d total=%d free_kb=%llu space_known=%d\n",
    deviceNew3DS?"new3ds":"old3ds",qcfg.useWriterThread?"pipe2":(qcfg.maxInFlight>1?"multi2":"seq"),
@@ -834,14 +871,14 @@ static void runMultiDownload(Network &net,const string &parent,vector<multidownl
  // apart and never counted as downloaded; retries never duplicate progress.
  multidownload::ProgressState progress;
  progress.Reset(total);
- bool cancelledAll=false,spaceStop=false;
+ bool cancelledAll=false,spaceStop=false,queueWriteFailed=false;
  bool coverDoneForSeries=!artFor(parent).empty();
  uint64_t downloadedBytesTotal=0;
  uint64_t downloadedChapterCount=0;
  uint64_t totalLibMs=0,totalCoverMs=0;
  download_pipeline::QueueMultiPool queuePool;
  size_t i=0;
- while(i<remaining.size()&&aptMainLoop()&&!stop){
+ while(i<remaining.size()&&aptMainLoop()&&!stop&&!queueWriteFailed){
   cancel=false;
   const multidownload::QueueItem item=remaining[i];
   const string file=filename(item.parent,item.chapter);
@@ -860,7 +897,7 @@ static void runMultiDownload(Network &net,const string &parent,vector<multidownl
    }
    audit19::httpf("download_queue event=skip index=%d total=%d file_id=%08x\n",currentIndex,total,audit19::urlId(item.chapter));
    remaining.erase(remaining.begin()+(long)i);
-   replaceQueueForParent(parent,remaining);
+   if(!replaceQueueForParent(parent,remaining))queueWriteFailed=true;
    continue;
   }
   uint64_t fb=0,tb=0;
@@ -883,17 +920,25 @@ static void runMultiDownload(Network &net,const string &parent,vector<multidownl
     downloadManagerFrame(info,file,0,0,0,0);
     const u64 until=osGetTime()+multidownload::RetryDelayMs(attempts);
     while(osGetTime()<until&&aptMainLoop()){
-     gspWaitForVBlank();hidScanInput();const u32 keys=hidKeysDown();
+     gspWaitForVBlank();if(!aptMainLoop()){stop=true;break;}hidScanInput();const u32 keys=hidKeysDown();
      if(keys&KEY_B)cancel=true;
      if(keys&KEY_TOUCH){touchPosition t;hidTouchRead(&t);if(t.py>=204)cancel=true;}
      if(!aptMainLoop())stop=true;
      if(cancel||stop)break;
     }
+    // APT may close between drawing the retry frame and entering the
+    // delay loop. Its false loop condition alone did not set stop, so a
+    // second transfer could start after the OS had requested exit.
+    if(!aptMainLoop())stop=true;
     if(cancel||stop){chapterCancelled=true;break;}
    }
    cancel=false;
    info.status.clear();
+#if defined(MANGA_NETWORK_BUFFER_TEST)
+   DownloadResult res=testQueueAttempt03?testQueueAttempt03():downloadImpl(net,item.chapter,file,&info,item.parent,&queuePool);
+#else
    DownloadResult res=downloadImpl(net,item.chapter,file,&info,item.parent,&queuePool);
+#endif
    ++attempts;++attemptsTotal;
    if(res.ok){
     done=true;++completed;
@@ -918,7 +963,7 @@ static void runMultiDownload(Network &net,const string &parent,vector<multidownl
       (unsigned long long)chLibMs,(unsigned long long)chCoverMs,
       audit19::urlId(item.chapter));
     remaining.erase(remaining.begin()+(long)i);
-    replaceQueueForParent(parent,remaining);
+    if(!replaceQueueForParent(parent,remaining))queueWriteFailed=true;
     break;
    }
    if(res.cancelled||cancel||stop){chapterCancelled=true;break;}
@@ -928,6 +973,7 @@ static void runMultiDownload(Network &net,const string &parent,vector<multidownl
    }
    permanent=true;
   }
+  if(!aptMainLoop())stop=true;
   cancel=false;
   if(done)continue;
   if(chapterCancelled||stop){
@@ -941,16 +987,19 @@ static void runMultiDownload(Network &net,const string &parent,vector<multidownl
    progress=info.progress;progress.FailChapter();
    audit19::httpf("download_queue event=failed index=%d total=%d attempts=%d reason=%s\n",currentIndex,total,attempts,tokenSafe(err).c_str());
    ++i;
-   replaceQueueForParent(parent,remaining);
+   if(!replaceQueueForParent(parent,remaining))queueWriteFailed=true;
   }
  }
+ // A false outer-loop condition also means OS closure. Persist remaining
+ // queue items and release resources without entering a result dialog.
+ if(!aptMainLoop())stop=true;
  queuePool.Reset(); // no cached page sockets while saving/showing the queue result
  // Flush batched unified library update ONCE at queue end and release writer buffer.
  const uint64_t lf0=dlNowMs();
  flushLibraryDownloads11();
  totalLibMs+=(dlNowMs()-lf0);
  releaseDownloadWriterBuffer();
- replaceQueueForParent(parent,remaining);
+ if(!queueWriteFailed&&!replaceQueueForParent(parent,remaining))queueWriteFailed=true;
  haveFiles05=false;
  const int left=(int)remaining.size();
  const uint64_t queueElapsedMs=dlNowMs()-queueStartMs;
@@ -963,7 +1012,8 @@ static void runMultiDownload(Network &net,const string &parent,vector<multidownl
  downloadTouchCancel=false;
  if(!stop){
   cancel=false;
-  if(spaceStop)notice(err);
+  if(queueWriteFailed)notice(tr("No se pudo guardar la cola. Comprueba la SD."));
+  else if(spaceStop)notice(err);
   else if(cancelledAll)notice(tr("Cola pausada: se puede continuar."));
   else if(failed>0)notice(tr("Cola terminada con errores."));
   else if(completed>0){nvStart(V4Fx::Complete);notice(tr("Cola completada."));}
@@ -971,6 +1021,7 @@ static void runMultiDownload(Network &net,const string &parent,vector<multidownl
 }
 #include "manga_nocturne_chapters.inc"
 int chapterView(string parent,const List&chapters,int&pos,Network &net){
+ if(stop||!aptMainLoop()){stop=true;return -1;}
  Covers12 covers;
  List downloaded=local();
  int count=chapters.size(),lastPos=-1;List saved=load("saved");
@@ -1018,12 +1069,19 @@ int chapterView(string parent,const List&chapters,int&pos,Network &net){
  };
  // Offer to continue an interrupted queue for this series (no auto-start).
  {
-  const auto pendingQueued=loadQueueForParent(parent);
+  bool invalidQueue=false;auto pendingQueued=loadQueueForParent(parent,&invalidQueue);
+  if(invalidQueue&&!queueWarningShown03){
+   queueWarningShown03=true;string bad,good;
+   if(queueRecoveryData03(bad,good)){
+    int choice=0;const int selected=pick(tr("Cola danada"),{tr("Cancelar"),tr("Recuperar copia")},choice,"A Elegir / B Volver",tr("Se conservara el archivo danado"));
+    if(selected==1){if(recoverQueueBackup03())pendingQueued=loadQueueForParent(parent);else notice(tr("No se pudo recuperar la cola."));}
+   }else notice(tr("No se pudo leer la cola. Comprueba la SD."));
+  }
   if(!pendingQueued.empty()){
    int choice=0;
    const int c=pick(tr("Continuar descarga interrumpida"),{tr("Reanudar"),tr("Descartar"),tr("Cancelar")},choice,"A Seleccionar / B Volver",titleOf(parent));
    if(c==0)runMultiDownload(net,parent,pendingQueued);
-   else if(c==1){vector<multidownload::QueueItem> none;replaceQueueForParent(parent,none);}
+   else if(c==1){int confirm=0;if(pick(tr("Confirmar"),{tr("Cancelar"),tr("Descartar")},confirm,"A Elegir / B Volver",titleOf(parent))==1){vector<multidownload::QueueItem> none;if(!replaceQueueForParent(parent,none))notice(tr("No se pudo guardar la cola. Comprueba la SD."));}}
    refreshAlternate();
    downloaded=local();std::fill(downloadedMemo.begin(),downloadedMemo.end(),int8_t(-1));pendingCount=-1;lastPos=-1;redraw=true;
   }
@@ -1049,7 +1107,9 @@ int chapterView(string parent,const List&chapters,int&pos,Network &net){
    nvChapterPanel(b,nvTitle(parent),providerLabel(parent),altSource.empty()?"":providerLabel(altSource),chapters,pos,selecting,fav,sel,isDownloaded,selecting?pendingCount:-1);
    nvFinishVisible();nvRecordUiPaint(5,nvPaintStart);present();lastPos=pos;redraw=false;
   }
-  gspWaitForVBlank();hidScanInput();u32 k=hidKeysDown(),r=k|hidKeysDownRepeat();
+  if(stop||!aptMainLoop()){gridCancel18();stop=true;return -1;}
+  gspWaitForVBlank();if(!aptMainLoop()){gridCancel18();stop=true;return -1;}
+  hidScanInput();u32 k=hidKeysDown(),r=k|hidKeysDownRepeat();
   if(selecting){
    if(k&KEY_B){selecting=false;sel.Clear();gridCancel18();redraw=true;continue;}
    if(k&KEY_START){sel.Clear();redraw=true;continue;}
@@ -1097,7 +1157,7 @@ int chapterView(string parent,const List&chapters,int&pos,Network &net){
   if(k&KEY_Y){
    gridCancel18();const u32 holdStart=osGetTime();bool longPress=false;
    while(aptMainLoop()){
-    gspWaitForVBlank();hidScanInput();
+    gspWaitForVBlank();if(!aptMainLoop()){stop=true;break;}hidScanInput();
     if(!(hidKeysHeld()&KEY_Y))break;
     if(osGetTime()-holdStart>=400){longPress=true;break;}
    }

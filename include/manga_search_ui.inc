@@ -15,7 +15,9 @@ struct UnifiedChannel {
 static size_t usReceive(char*ptr,size_t size,size_t n,void*data){
  string&s=*(string*)data;
  if(!policy::WithinResponseLimit(s,size,n,policy::kMaxResponseBytes))return 0;
- const size_t bytes=size*n;s.append(ptr,bytes);return bytes;
+ const size_t bytes=size*n;
+ if(!network_buffer_guard::Allow(s.capacity(),s.size()+bytes,policy::kMaxResponseBytes,true))return 0;
+ s.append(ptr,bytes);return bytes;
 }
 static int usProgress(void*,curl_off_t,curl_off_t,curl_off_t,curl_off_t){
  if(!aptMainLoop())stop=true;
@@ -156,8 +158,8 @@ static string usFallbackTitle(const string&u){
  }
  return t;
 }
-static bool usParse(char prov,const string&body,const string&finalUrl,vector<suni::Item>&out){
- out.clear();out.reserve(30);
+static bool usParse(char prov,const string&body,const string&finalUrl,vector<suni::Item>&out,size_t limit=30){
+ out.clear();out.reserve(limit);
  if(body.empty())return false;
  // Explicit provider key -> base. Never call base()/providerOf() with a key.
  const string b=baseOfProvider(prov);
@@ -165,7 +167,7 @@ static bool usParse(char prov,const string&body,const string&finalUrl,vector<sun
   vector<RemangaCard> cards;
   if(!remangaParseCards(body,cards))return false;
   for(const auto&c:cards){
-   if(out.size()>=30)break;
+   if(out.size()>=limit)break;
    suni::Item it;it.provider='R';it.url=c.url;it.cover=c.cover;
    it.title=c.title.empty()?usFallbackTitle(c.url):c.title;
    it.year=c.year;it.altTitle=c.altTitle;
@@ -177,7 +179,7 @@ static bool usParse(char prov,const string&body,const string&finalUrl,vector<sun
   vector<MangaLibCard> cards;
   if(!mangaLibParseCards(body,cards))return false;
   for(const auto&c:cards){
-   if(out.size()>=30)break;
+   if(out.size()>=limit)break;
    suni::Item it;it.provider='M';it.url=c.url;it.cover=c.cover;
    it.title=c.title.empty()?usFallbackTitle(c.url):c.title;
    it.year=c.year;it.altTitle=c.altTitle;
@@ -191,11 +193,15 @@ static bool usParse(char prov,const string&body,const string&finalUrl,vector<sun
  List urls;
  if(series(clean,b))urls.push_back(clean);
  else urls=links(body,b);
+ // An explicit interstitial/challenge delivered as HTTP 200 is a provider
+ // failure, not a successful empty search. Don't guess for ordinary HTML.
+ if(urls.empty()&&((body.find("cf-chl-")!=string::npos&&body.find("Just a moment")!=string::npos)||
+                  body.find("<title>Access denied</title>")!=string::npos))return false;
  const auto titleMap=usBuildTitleMap(body,b);
  string bodyFirstImg;
  bool bodyFirstImgComputed=false;
  for(const auto&u:urls){
-  if(out.size()>=30)break;
+  if(out.size()>=limit)break;
   suni::Item it;it.provider=prov;it.url=u;
   // Read the cover from the shared map without erasing it: the original
   // cache and any other consumer keep their entry.

@@ -34,11 +34,11 @@ static void nvBootFrame(int phase){
   c.rect(51,58,18,2,nvGrey);c.rect(51,58,2,12,nvGrey);
   c.rect(331,177,18,2,nvGrey);c.rect(347,167,2,12,nvGrey);
   // Build identity, not a fictional percentage bar. Text uses same fixed atlas.
-  const string version=BUILD_NAME "  /  NOCTURNE";
+  const string version=BUILD_NAME "  /  DEEPNESS";
   if(a>180)c.type((400-Canvas::width(version,NFont::status10))/2,204,version,nvGrey,NFont::status10);
  }
 }
-static void nvBoot(){
+static bool nvBoot(){
  const uint32_t start=nvNow();uint32_t last=start-50;
  const uint32_t duration=nvMotion()==1?760u:nvMotion()==2?480u:1u;
  while(aptMainLoop()){
@@ -47,11 +47,16 @@ static void nvBoot(){
   const int phase=skip||nvMotion()==3||dt>=duration?256:int(dt*256/duration);
   if(now-last>=(nvMotion()==2?50u:33u)||phase==256){last=now;nvBootFrame(phase);gfxFlushBuffers();gfxSwapBuffers();}
   gspWaitForVBlank();if(phase>=256){
+   // OS closure can arrive while the first final frame waits for VBlank.
+   // Preserve two valid buffers on a normal boot, but never repaint after
+   // APT has reported that the application is being closed.
+   if(!aptMainLoop())return false;
    // Both buffers must contain the final artwork. A later swap (console
    // progress, graphics takeover) must not resurrect a blank/partial frame,
    // especially when reduced/disabled animation skips all intermediate frames.
    nvBootFrame(256);gfxFlushBuffers();gfxSwapBuffers();gspWaitForVBlank();
-   break;
+   return aptMainLoop();
   }
  }
+ return false;
 }

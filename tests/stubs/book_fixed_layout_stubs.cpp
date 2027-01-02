@@ -36,8 +36,8 @@ bool Book::JumpCbzChapter(int) { return false; }
 bool Book::HasPendingCbzDeferredWork() const { return false; }
 u32 Book::GetCbzDeferredDelayMs() const { return 0; }
 
-void Book::InitCbzView(const std::string &, const std::vector<CbzPageEntry> &,
-                       bool, CbzArchiveReader *, DjvuDocument *) {}
+bool Book::InitCbzView(const std::string &, std::vector<CbzPageEntry> &&,
+                       bool, CbzArchiveReader *, DjvuDocument *) { return true; }
 
 #endif
 

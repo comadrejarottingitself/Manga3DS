@@ -13,9 +13,11 @@
 */
 
 #include "app/stats_controller.h"
+#include "shared/network_buffer_guard.h"
 
 #include <3ds.h>
 #include <stdio.h>
+#include <cstring>
 #include <time.h>
 
 #include "app/app.h"
@@ -103,13 +105,17 @@ bool StatsController::BuildKey(Book *book, std::string *key) const {
   if (!book || book->IsBrowserFolder() || !book->GetFileName() ||
       !book->GetFileName()[0])
     return false;
-  *key = reading_stats::Store::KeyFor(book->GetFolderName(), book->GetFileName());
+  const char*folder=book->GetFolderName(),*file=book->GetFileName();
+  const size_t bytes=(folder?strlen(folder):0)+(file?strlen(file):0)+1;
+  if(bytes>2048||!network_buffer_guard::Allow(0,bytes*2+128,4224,true))return false;
+  *key = reading_stats::Store::KeyFor(folder,file);
   return true;
 }
 
 void StatsController::Load() {
   const bool ok = store_.Load(paths::GetReadingStatsFile(),
                               paths::GetReadingStatsBackupFile());
+  load_retry_at_=store_.NeedsLoadRetry()?osGetTime()+5000:0;
 #ifdef DSLIBRIS_DEBUG
   DBG_LOGF(&app_, "STATS load ok=%d books=%u total_s=%u days=%u", ok ? 1 : 0,
            (unsigned)store_.BookCount(), (unsigned)store_.total_seconds(),
@@ -120,6 +126,7 @@ void StatsController::Load() {
 }
 
 void StatsController::Tick(const FrameInput &input) {
+  if(!store_.CanTrack()){if(store_.NeedsLoadRetry()&&osGetTime()>=load_retry_at_)Load();if(!store_.CanTrack())return;}
   Book *book = app_.GetCurrentBook();
   const bool reading =
       book && !book->IsBrowserFolder() && book->GetPageCount() > 0 &&
@@ -152,7 +159,7 @@ void StatsController::EndSession() {
 
 void StatsController::Flush(bool force) {
   const uint64_t now_ms = osGetTime();
-  if (!store_.dirty() || (!force && !tracker_.ShouldFlush(now_ms)))
+  if (!store_.CanTrack() || !store_.dirty() || (!force && !tracker_.ShouldFlush(now_ms)))
     return;
   const bool ok = store_.Save(paths::GetReadingStatsFile(),
                               paths::GetReadingStatsTempFile(),
@@ -180,12 +187,13 @@ bool StatsController::IsFinished(Book *book) const {
 }
 
 void StatsController::ToggleFinished(Book *book) {
+  if(!store_.CanTrack()){app_.PrintStatus("Statistics unavailable");return;}
   std::string key;
   if (!BuildKey(book, &key))
     return;
   const reading_stats::BookStats *st = store_.Find(key);
   const bool now_finished = !(st && st->finished);
-  store_.SetFinished(key, now_finished, WallNow());
+  if(!store_.SetFinished(key, now_finished, WallNow())){app_.PrintStatus("Statistics unavailable");return;}
   tracker_.RequestFlush();
   app_.MarkBrowserDirty();
   app_.PrintStatus(now_finished ? "Marked as finished" : "Marked as unread");

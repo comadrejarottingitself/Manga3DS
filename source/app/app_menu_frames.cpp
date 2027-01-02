@@ -717,6 +717,8 @@ void App::RunChaptersMenuFrame(const FrameInput &input)
     return;
 
   chaptermenu->HandleInput(input);
+  if (nav_.mode != AppMode::Chapters)
+    return; // input left the index; never redraw stale rows over the reader
   const bool dirty_after_input = chaptermenu && chaptermenu->IsDirty();
 #ifdef DSLIBRIS_DEBUG
   {

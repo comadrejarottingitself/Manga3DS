@@ -40,6 +40,8 @@ public:
 
 protected:
   void ActivateSelected();
+  void ReleaseRows();
+  virtual void ReleaseBeforeLeave() {}
   inline void SetHeaderTitle(const std::string &title) { header_title = title; }
   virtual void BuildEntries(Book *book, class Text *text,
                             std::vector<std::string> &labels,

@@ -33,6 +33,7 @@ class Page;
 class Text;
 class Prefs;
 struct CbzPageEntry;
+struct CbzComicInfoBookmark;
 class CbzArchiveReader;
 class DjvuDocument;
 struct fz_context;
@@ -397,6 +398,7 @@ public:
                        u8 align_mode = 0,
                        InlineImageDrawBounds *draw_bounds = NULL);
   void AddChapter(u16 page, const std::string &title, u8 level = 0);
+  void ImportCbzChapters(std::vector<CbzComicInfoBookmark> &bookmarks, size_t page_count);
   void ClearChapters();
   int GetFocusedInlineLinkIndex() const;
   void SetFocusedInlineLinkIndex(int index);
@@ -445,8 +447,8 @@ public:
   void InitMuPdfView(u16 page_count, fz_context *ctx, fz_document *doc,
                      fz_outline *outline, bool is_new_3ds,
                      app_flow_utils::MuPdfDocumentKind document_kind);
-  void InitCbzView(const std::string &archive_path,
-                   const std::vector<CbzPageEntry> &entries,
+  bool InitCbzView(const std::string &archive_path,
+                   std::vector<CbzPageEntry> &&entries,
                    bool is_new_3ds, CbzArchiveReader *reader = NULL,
                    DjvuDocument *djvu = NULL);
   // HOME/APT-sensitive worker lifecycle. Kept on Book until fixed-layout

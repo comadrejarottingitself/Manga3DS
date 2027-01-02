@@ -1085,7 +1085,12 @@ void repairCase21(){
  string name=filename(u,next);staged21={u,name,next};
  check(save("resume"+idof(u),{u,filename(u,old),old}),"seed old mark");
  commit21();check(load("resume"+idof(u))[2]==old,"unseen page cannot commit");
- shown12().file="Online - "+name;shown12().page=1;shown12().count=2;commit21();
+ shown12().file="Online - "+name;shown12().shown(shown12().file.c_str(),1,2,false);commit21();
+ check(load("resume"+idof(u))[2]==old&&!shown12().hasPresented(),"waiting or failed image cannot commit staged chapter");
+ shown12().shown(shown12().file.c_str(),0,2,true);
+ shown12().shown(shown12().file.c_str(),1,2,false);commit21();
+ check(readProgress(shown12().file).page==0&&shown12().page==1&&shown12().presentedPage==0,"last valid displayed page committed, attempted position retained");
+ shown12().shown(shown12().file.c_str(),1,2,true);staged21={u,name,next};commit21();
  check(load("resume"+idof(u))[2]==next&&readProgress(shown12().file).page==1,"commit on display");
 }
 void transferRestart21(){

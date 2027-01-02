@@ -41,6 +41,7 @@ public:
   void RestoreGpuTop(const u8 *, int, int) {
     ++gpu.restores;
   }
+  void MarkAllScreensDirty(){screenleft_dirty=true;dirty_bottom=true;}
   bool HasDirtyScreens() const {
     return dirty_bottom || screenleft_dirty;
   }

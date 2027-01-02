@@ -42,7 +42,10 @@ namespace manga_online {
 const char *Folder(){return "manga-online:";}
 bool InitNetwork(){return false;}
 bool Prime15(const std::string&,const std::string&,std::string){return false;}
-void Prepare(const std::string&,const std::string&,const std::vector<std::string>&){}
+bool Prepare(const std::string&,const std::string&,const std::vector<std::string>&,bool){return true;}
+bool PrepareOwned(const std::string&,const std::string&,std::vector<std::string>&urls,bool){urls.clear();return true;}
+bool RollbackPreparedTransition(){return false;}
+void CommitPreparedTransition(){}
 }
 bool IndexCbzArchiveEntries(const std::string &,std::vector<CbzPageEntry>*){return false;}
 bool ReadCbzArchiveEntryBytes(const std::string &,const CbzPageEntry &,std::vector<unsigned char> *,size_t){return false;}

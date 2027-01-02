@@ -41,6 +41,10 @@ void TestPngPixelsAndFailureRecovery(const char *path) {
   ExpectTrue("PNG original dimensions", decoded.original_width == 8 && decoded.original_height == 8);
   ExpectTrue("PNG bitmap dimensions", decoded.source_bitmap.width == 8 && decoded.source_bitmap.height == 8);
   ExpectTrue("PNG bitmap size", decoded.source_bitmap.pixels.size() == 64);
+  const std::string borrowed(bytes.begin(),bytes.end());CbzDecodedPage raw;
+  ExpectTrue("raw PNG decode",DecodeCbzPageImageFromMemory(reinterpret_cast<const unsigned char*>(borrowed.data()),borrowed.size(),5,240,400,&raw));
+  ExpectTrue("raw PNG exact pixels",raw.source_bitmap.pixels==decoded.source_bitmap.pixels&&raw.original_width==decoded.original_width&&raw.original_height==decoded.original_height);
+
   for (int y = 0; y < 8; ++y) for (int x = 0; x < 8; ++x) {
     // Fixture RGB = (32*x, 32*y, 160); literal RGB565 contract, no renderer oracle.
     const uint16_t expected = (uint16_t)((x * 4 << 11) | (y * 8 << 5) | 20);
@@ -52,8 +56,11 @@ void TestPngPixelsAndFailureRecovery(const char *path) {
   for (const auto &invalid : invalids) {
     ExpectTrue("reject malformed image", !DecodeCbzPageImage(invalid, 5, 240, 400, &decoded));
     ExpectEmptyDecoded(decoded);
+    if(invalid.empty()||invalid.size()==12)
+      ExpectTrue("permanent invalid header not retriable", !CbzDecodeCanRetryLowerZoom());
     ExpectTrue("decode valid after failure", DecodeCbzPageImage(bytes, 5, 240, 400, &decoded));
     ExpectTrue("successful decode clears error", GetLastCbzDecodeError()[0] == '\0');
+    ExpectTrue("decode retry classification resets on valid data",CbzDecodeCanRetryLowerZoom());
     ExpectTrue("recovered decoded pixels", decoded.source_bitmap.pixels.size() == 64 &&
                decoded.source_bitmap.pixels.front() == 20 &&
                decoded.source_bitmap.pixels.back() == 0xE714);
@@ -67,7 +74,10 @@ void TestPngPixelsAndFailureRecovery(const char *path) {
 
 void TestJpegDecode(const char *path) {
   CbzDecodedPage decoded;
-  ExpectTrue("decode JPEG", DecodeCbzPageImage(ReadFile(path), 5, 240, 400, &decoded));
+  const auto bytes=ReadFile(path);const std::string borrowed(bytes.begin(),bytes.end());CbzDecodedPage raw;
+  ExpectTrue("decode JPEG", DecodeCbzPageImage(bytes, 5, 240, 400, &decoded));
+  ExpectTrue("raw JPEG decode",DecodeCbzPageImageFromMemory(reinterpret_cast<const unsigned char*>(borrowed.data()),borrowed.size(),5,240,400,&raw));
+  ExpectTrue("raw JPEG exact pixels",raw.source_bitmap.pixels==decoded.source_bitmap.pixels&&raw.original_width==decoded.original_width&&raw.original_height==decoded.original_height);
   ExpectTrue("JPEG original dimensions", decoded.original_width == 8 && decoded.original_height == 8);
   ExpectTrue("JPEG bitmap dimensions", decoded.source_bitmap.width == 8 && decoded.source_bitmap.height == 8);
   ExpectTrue("JPEG bitmap size", decoded.source_bitmap.pixels.size() == 64);

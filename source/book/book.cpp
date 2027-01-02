@@ -1107,7 +1107,9 @@ void Book::Close() {
 void Book::ResetCbzFailureState() {
   if (!IsCbz() || !cbz_state)
     return;
+  cbz_state->current_source.retained_zoom_index = -1;
   cbz_state->failed_page = -1;
+  cbz_state->permanent_failed_page = -1;
   cbz_state->logged_failed_page = -1;
   cbz_state->last_error.clear();
   cbz_state->gpu_draw_failed = false;

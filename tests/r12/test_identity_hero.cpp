@@ -23,6 +23,11 @@ int main(int argc,char**argv){
  assert(m3::makeThumbnail(bytes,low,&hi));
  assert(m3::makeThumbnail(bytes,unchanged));
  assert(low==unchanged&&low.size()==35880&&hi.size()==hero_cover::Bytes);
+ m3::Pixels direct, directHigh;
+ assert(m3::makeThumbnailBytes(reinterpret_cast<const unsigned char*>(bytes.data()),bytes.size(),direct,&directHigh));
+ assert(direct==low&&directHigh==hi);
+ assert(!m3::makeThumbnailBytes(nullptr,bytes.size(),direct,&directHigh)&&direct.empty()&&directHigh.empty());
+ assert(!m3::makeThumbnailBytes(reinterpret_cast<const unsigned char*>(bytes.data()),11,direct));
  int variation=0,detail=0;
  for(unsigned y=0;y<130;y++)for(unsigned x=0;x<91;x++)variation+=std::abs(int(low[3*(y*92+x)])-int(low[3*(y*92+x+1)]));
  for(unsigned y=0;y<200;y++)for(unsigned x=0;x<143;x++)detail+=std::abs(int(hi[3*(y*144+x)])-int(hi[3*(y*144+x+1)]));
@@ -51,6 +56,8 @@ int main(int argc,char**argv){
   assert(!input.empty());m3::Pixels old,lq,hq,only;
   assert(m3::makeThumbnail(input,old));assert(m3::makeThumbnail(input,lq,&hq));
   assert(old==lq&&hq.size()==hero_cover::Bytes);
+  assert(m3::makeThumbnailBytes(reinterpret_cast<const unsigned char*>(input.data()),input.size(),direct,&directHigh));
+  assert(direct==old&&directHigh==hq);
   assert(m3::makeThumbnail(input,lq,&only,true)&&lq.empty()&&hq==only);
   double times[3]={};for(int mode=0;mode<3;mode++){
    auto start=std::chrono::steady_clock::now();

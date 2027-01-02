@@ -9,6 +9,10 @@ struct Options {
   bool book_view=false;
   // R09-FINAL: one page extended across both screens (landscape CBZ only).
   bool dual_screen=false;
+  bool immersive=false; // Hide only the CBZ clock/page HUD, not the preview or controls.
+  bool workScoped=false,savedLandscape=false;int savedMode=0,workZoom=-1,workDirection=-1;bool mangaRtl=true;
+  bool rtl()const{return workDirection<0?mangaRtl:workDirection==1;}
+
   bool gpuAuto=true,gpuFault=false,streamQueued=false;
   unsigned long long panStart=0,lastPan=0;
   bool panGpu=false;

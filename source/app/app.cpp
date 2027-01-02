@@ -279,16 +279,31 @@ App::~App()
 
 bool App::PresentIfDirty()
 {
-  if (lifecycle_state_.IsSuspended())
-    return false;
+  auto inactive = [&]() {
+    return lifecycle_state_.IsSuspended() || lifecycle_state_.IsExitRequested() ||
+           aptShouldClose() || !aptIsActive();
+  };
+  if (inactive()) return false;
+  auto interrupted = [&]() {
+    if (!inactive()) return false;
+    // Blit may have consumed dirty flags before the APT event. A suspended
+    // app must repaint after resume, but must not submit or swap this frame.
+    if (!lifecycle_state_.IsExitRequested() && !aptShouldClose())
+      ts->MarkAllScreensDirty();
+    return true;
+  };
   const bool measure_present = fixed_perf::NeedsPresentationTiming();
   uint64_t perf_phase = measure_present ? fixed_perf::Now() : 0;
   const bool had_dirty = ts->HasDirtyScreens();
+  if (interrupted()) return false;
   bool wrote;
   {
     PERF_TURN_SCOPE(kBlit);
-    wrote = ts->BlitToFramebuffer() || fixed_layout_gpu::NeedsPresent(ts.get());
+    wrote = ts->BlitToFramebuffer();
+    if (interrupted()) return false;
+    if (!wrote) wrote = fixed_layout_gpu::NeedsPresent(ts.get());
   }
+  if (interrupted()) return false;
   if (measure_present)
     fixed_perf::ViewStage("present.framebuffer_copy",
                           fixed_perf::Now() - perf_phase, wrote ? 1 : 0);
@@ -302,18 +317,22 @@ bool App::PresentIfDirty()
     // A GPU draw ends with the SDK's full Linear flush, including CPU bottom
     // writes. Retained-target transfers and software-only frames still need it.
     const bool gpu_will_draw = fixed_layout_gpu::WillDraw(ts.get());
+    if (interrupted()) return false;
     {
       PERF_TURN_SCOPE(kFlush);
       if (!gpu_will_draw)
         gfxFlushBuffers();
     }
+    if (interrupted()) return false;
     const bool gpu_wrote = fixed_layout_gpu::Present(ts.get());
+    if (interrupted()) return false;
     if (gpu_will_draw && !gpu_wrote)
       gfxFlushBuffers(); // FrameBegin failure must still present coherent CPU UI.
     if (measure_present) {
       fixed_perf::ViewStage("present.flush", fixed_perf::Now() - perf_phase);
       perf_phase = fixed_perf::Now();
     }
+    if (interrupted()) return false;
     {
       PERF_TURN_SCOPE(kSwap);
       gfxSwapBuffers();
@@ -465,7 +484,7 @@ void App::ApplyReadingMode(reading_mode_utils::Mode mode)
   opt.dual_screen = reading_mode_utils::UsesDualScreen(mode);
   opt.orientation = orientation;
   SetOrientation(orientation);
-  if (prefs) {
+  if (prefs && !opt.workScoped) {
     prefs->fixed_layout_book_view = opt.book_view;
     prefs->fixed_layout_dual_screen = opt.dual_screen;
     prefs->RequestWrite();

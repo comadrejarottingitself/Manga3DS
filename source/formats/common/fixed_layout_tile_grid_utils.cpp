@@ -1,5 +1,6 @@
 #include "formats/cbz/manga_detail.h"
 #include "formats/common/fixed_layout_tile_grid_utils.h"
+#include "shared/network_buffer_guard.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -65,6 +66,11 @@ bool BuildGrid(int width, int height, std::vector<Tile> *tiles, size_t *bytes) {
   const size_t rows = ((size_t)height + 1021) / 1022;
   if (cols > kMaxTiles || rows > kMaxTiles || cols * rows > kMaxTiles)
     return false;
+  // Axis scratch and a bounded 63-tile plan are optional GPU metadata.
+  // Never spend the decoder's reserve on these short-lived containers.
+  constexpr size_t plan_budget = 8u * 1024u;
+  if (!network_buffer_guard::Allow(0,plan_budget,plan_budget,false))
+    return false;
   std::vector<int> widths, heights;
   size_t tex_width = Axis(width, false, &widths);
   size_t tex_height = Axis(height, false, &heights);
@@ -77,6 +83,7 @@ bool BuildGrid(int width, int height, std::vector<Tile> *tiles, size_t *bytes) {
   if (widths.size() * heights.size() > kMaxTiles ||
       tex_width > kMaxBytes / 2 / tex_height)
     return false;
+  tiles->reserve(widths.size()*heights.size());
   int y = 0;
   for (size_t row = 0; row < heights.size(); ++row) {
     const int h = heights[row];
@@ -158,13 +165,16 @@ bool Swizzle(const Tile &t, const Reader &reader, int width, int height,
     const int y = (int)(block >> row_shift) * 8;
     const size_t offset = index & 63;
     const size_t n = std::min((size_t)64 - offset, end - index);
+    if (x >= t.width + 2 || y >= t.height + 2) {
+      const size_t run = y >= t.height + 2 ? end - index :
+          std::min(end - index, (size_t)(blocks_per_row - (block & column_mask)) * 64 - offset);
+      std::memset(out + index - first, 0, run * sizeof(uint16_t));
+      index += run;
+      continue;
+    }
     uint16_t partial[64];
     uint16_t *dst = offset == 0 && n == 64 ? out + index - first : partial;
-    if (x >= t.width + 2 || y >= t.height + 2) {
-      // Visible UVs stop at the halo. Do not sample the source for the rest
-      // of the POT allocation; whole unused blocks are deterministic zeroes.
-      std::memset(dst, 0, 64 * sizeof(uint16_t));
-    } else {
+    {
       const int sx = t.x + x - 1;
       const bool interior = sx >= 0 && sx + 7 <= last_x;
       int columns[8];
@@ -246,6 +256,12 @@ bool VisibleQuads(const std::vector<Tile> &tiles, int width, int height,
       vp.left + vp.width > source.left + source.width + eps ||
       vp.top + vp.height > source.top + source.height + eps)
     return false;
+  if (tiles.size()>kMaxTiles ||
+      !network_buffer_guard::Allow(quads->capacity()*sizeof(Quad),
+                                   tiles.size()*sizeof(Quad),
+                                   kMaxTiles*sizeof(Quad),false))
+    return false;
+  quads->reserve(tiles.size());
   const float left = (vp.left - source.left) / source.width * width;
   const float top = (vp.top - source.top) / source.height * height;
   const float w = vp.width / source.width * width,

@@ -1,6 +1,9 @@
 #include "manga_online.h"
 #include "manga_net_metrics.h"
 #include "manga_policy.h"
+#include "shared/network_buffer_guard.h"
+#include "shared/online_page_index.h"
+#include "shared/online_page_identity.h"
 #include "manga_audit19.h"
 #include "manga_parse.h"
 #include "manga_image_probe.h"
@@ -75,14 +78,16 @@ struct Guard {
 };
 std::string identity, referer;
 std::vector<std::string> pages;
-// Prediction stores preserve the moved string allocation until the first
-// reader needs a vector. Conversion then happens outside the service lock.
+online_page_identity::Index pageIdentity;
+// Prediction stores preserve immutable string allocations. Only legacy
+// vector readers convert them, outside the service lock.
 struct CacheBuffer {
  SharedBytes vector;
  std::shared_ptr<const std::string> string;
  CacheBuffer() = default;
  explicit CacheBuffer(std::string &&body):string(std::make_shared<const std::string>(std::move(body))){}
  explicit CacheBuffer(SharedBytes body):vector(std::move(body)){}
+ explicit CacheBuffer(std::shared_ptr<const std::string> body):string(std::move(body)){}
  size_t size() const { return vector?vector->size():string?string->size():0; }
  size_t capacity() const { return vector?vector->capacity():string?string->capacity():0; }
 };
@@ -114,16 +119,29 @@ size_t reservedCacheBytes=0; unsigned generation=0;
 // Exact page URL identity, scoped to this Prepare generation. A fresh open
 // permits retry if the provider replaced the image. Bounded by pages.size().
 std::vector<unsigned char> rejectedDimensions;
+struct PreviousIndex {
+ bool active=false;
+ std::string identity,referer;
+ std::vector<std::string> pages;
+ online_page_identity::Index pageIdentity;
+ std::vector<unsigned char> rejected;
+ void clear(){
+  active=false;std::string().swap(identity);std::string().swap(referer);
+  std::vector<std::string>().swap(pages);online_page_identity::Index().swap(pageIdentity);std::vector<unsigned char>().swap(rejected);
+ }
+};
+PreviousIndex previousIndex;
+
 void RejectDimensionsLocked(unsigned gen,const std::string &url){
  if(gen!=generation)return;
- for(size_t i=0;i<pages.size();++i)if(pages[i]==url)rejectedDimensions[i]=1;
+ online_page_identity::Visit(pageIdentity,pages,url,online_page_identity::Hash(url),[](size_t i){rejectedDimensions[i]=1;return false;});
 }
-bool DimensionsRejectedLocked(const std::string &url){
- for(size_t i=0;i<pages.size();++i)if(rejectedDimensions[i]&&pages[i]==url)return true;
- return false;
+bool DimensionsRejectedLocked(const std::string &url,uint32_t hash){
+ return online_page_identity::Visit(pageIdentity,pages,url,hash,[](size_t i){return rejectedDimensions[i]!=0;});
 }
-const size_t budget=12u*1024u*1024u;
-const size_t maxPages=12;
+std::atomic<size_t> budget{12u*1024u*1024u};
+std::atomic<size_t> maxPages{12};
+std::atomic<bool> lowMemory{false};
 const size_t kAdoptedCap = 3u*1024u*1024u;
 
 // A matching in-flight predictive transfer handed over by the main thread.
@@ -158,22 +176,26 @@ struct InflightGuard {
  InflightGuard& operator=(const InflightGuard&) = delete;
 };
 
-struct Sink { std::vector<unsigned char> *bytes; size_t cap; const std::atomic<bool> *cancelFlag; };
-int Progress(void* opaque,curl_off_t,curl_off_t,curl_off_t,curl_off_t){const auto flag=static_cast<Sink*>(opaque)->cancelFlag;return flag && flag->load(std::memory_order_acquire); }
+struct MainCancelState {
+ Connection *connection; std::atomic<bool> cancelled{false};
+ explicit MainCancelState(Connection*c):connection(c){if(c)c->wasCancelled=false;}
+ bool poll(){if(connection&&connection->mainCancel&&connection->mainCancel()){cancelled.store(true,std::memory_order_release);connection->wasCancelled=true;}return cancelled.load(std::memory_order_acquire);}
+};
+struct Sink { std::vector<unsigned char> *bytes; size_t cap; const std::atomic<bool> *cancelFlag; MainCancelState *main; };
+int Progress(void* opaque,curl_off_t,curl_off_t,curl_off_t,curl_off_t){auto*s=static_cast<Sink*>(opaque);if(s->main&&s->main->poll())return 1;return s->cancelFlag&&s->cancelFlag->load(std::memory_order_acquire); }
 size_t Receive(char *data,size_t size,size_t n,void *opaque) {
  Sink &s=*static_cast<Sink*>(opaque);
  if (!size || !n) return 0;
  if (s.bytes->size()>s.cap || n>(s.cap-s.bytes->size())/size) return 0;
  size_t count=size*n; const unsigned char *p=reinterpret_cast<unsigned char*>(data);
  const size_t needed=s.bytes->size()+count;
- if(needed>s.bytes->capacity())s.bytes->reserve(std::min(s.cap,std::max(needed,s.bytes->capacity()*2)));
+ if(needed>s.bytes->capacity()){
+  if(!network_buffer_guard::Allow(s.bytes->capacity(),needed,s.cap,false))return 0;
+  s.bytes->reserve(std::min(s.cap,std::max(needed,s.bytes->capacity()*2)));
+ }
  s.bytes->insert(s.bytes->end(),p,p+count); return count;
 }
-uint32_t UrlHash(const std::string &url){
- uint32_t hash=2166136261u;
- for(unsigned char c:url)hash=(hash^c)*16777619u;
- return hash;
-}
+uint32_t UrlHash(const std::string &url){return online_page_identity::Hash(url);}
 bool PageImageInfo(const unsigned char *d,size_t size,int &w,int &h){
  // A successful HTTP transfer and a readable header do not establish that
  // the page is complete. Reject truncated bodies before caching them; a
@@ -201,10 +223,11 @@ void SleepTick(){
 }
 // Preserve the normal 150ms retry backoff, but let a cancelled worker wake
 // promptly. Use a monotonic deadline rather than a count of short sleeps.
-bool WaitRetryBackoff(const std::atomic<bool> *cancelFlag){
+bool WaitRetryBackoff(const std::atomic<bool> *cancelFlag,MainCancelState *main=nullptr){
  if(!cancelFlag){svcSleepThread(150000000LL);return true;}
  const uint64_t retryUntil=NowUs()+150000u;
  while(!cancelFlag->load(std::memory_order_acquire)){
+  if(main&&main->poll())return false;
   const uint64_t now=NowUs();if(now>=retryUntil)return !cancelFlag->load(std::memory_order_acquire);
   svcSleepThread((s64)std::min<uint64_t>(retryUntil-now,10000u)*1000LL);
  }
@@ -220,6 +243,7 @@ size_t ReceiveTransfer(char *ptr,size_t size,size_t n,void *opaque){
  Transfer19 *t=static_cast<Transfer19*>(opaque);
  if(!t||!size||!n)return 0;
  if(t->body.size()>kAdoptedCap || n>(kAdoptedCap-t->body.size())/size)return 0;
+ if(!network_buffer_guard::Allow(t->body.capacity(),t->body.size()+size*n,kAdoptedCap,true))return 0;
  t->body.append(ptr,size*n);return size*n;
 }
 // Cache budget counts capacity, not only payload: capacity is the memory the
@@ -240,19 +264,23 @@ bool EvictForLocked(const std::string &url,size_t charge){
  }
  return cacheBytes+RetiredBytesLocked()+reservedCacheBytes+charge<=budget;
 }
-bool StoreCacheSharedLocked(const std::string &url,const SharedBytes &bytes){
- if(!bytes||bytes->size()>budget/2||bytes->capacity()>budget/2)return false;
- const size_t charge=bytes->capacity();
+bool StoreCacheBufferLocked(const std::string &url,const CacheBuffer &bytes){
+ if((!bytes.vector&&!bytes.string)||bytes.size()>budget/2||bytes.capacity()>budget/2)return false;
+ const size_t charge=bytes.capacity();
  if(!EvictForLocked(url,charge))return false;
- cache.push_front(Cached{url,CacheBuffer(bytes)});cacheBytes+=charge;
+ cache.push_front(Cached{url,bytes});cacheBytes+=charge;
  return true;
+}
+bool StoreCacheSharedLocked(const std::string &url,const SharedBytes &bytes){
+ return StoreCacheBufferLocked(url,CacheBuffer(bytes));
 }
 // Caller supplies the original policy charge separately when converting a
 // moved predictive string, so previously rejected oversized capacity stays rejected.
 bool StoreReceived(unsigned gen,const std::string &url,std::vector<unsigned char> &data,
                    SharedBytes &payload,const std::atomic<bool> *cancelFlag,bool &stored,size_t &cachedTotal,int &cachedPages){
  const size_t count=data.size();
- bool compact=count<=budget/2 && data.capacity()!=count;
+ bool compact=!lowMemory.load(std::memory_order_relaxed)&&count<=budget/2 && data.capacity()!=count &&
+    network_buffer_guard::Allow(0,count,count,false);
  struct Reservation {size_t size=0;~Reservation(){if(size){Guard guard(&service().lock);reservedCacheBytes-=size;}}} reservation;
  const auto current=[&](){return gen==generation&&!(cancelFlag&&cancelFlag->load(std::memory_order_acquire));};
  if(compact){
@@ -285,7 +313,7 @@ bool AdoptHookImpl(AdoptedTransferSource &src){
   // same lock. The old two-lock sequence could validate before Prepare and
   // publish afterwards, leaving a transfer with a stale referer in adopted19.
   Guard guard(&service().lock);
-  if(src.referer!=referer||std::find(pages.begin(),pages.end(),src.url)==pages.end())return false;
+  if(src.referer!=referer||!online_page_identity::Contains(pageIdentity,pages,src.url,UrlHash(src.url)))return false;
   t->generation=generation;
   adopted19.push_back(t);
   t->body.swap(src.body);
@@ -341,7 +369,7 @@ struct OwnedTransfer {
  OwnedTransfer(const OwnedTransfer&)=delete;
  OwnedTransfer& operator=(const OwnedTransfer&)=delete;
 };
-bool FinishAdopted(Transfer19 *t,const CbzPageEntry &entry,SharedBytes *out,size_t max_bytes,const std::atomic<bool> *cancelFlag){
+bool FinishAdopted(Transfer19 *t,const CbzPageEntry &entry,SharedBytes *out,size_t max_bytes,const std::atomic<bool> *cancelFlag,MainCancelState *main,std::shared_ptr<const std::string> *stringResult){
  OwnedTransfer owned(t);
  const uint32_t urlId=UrlHash(entry.path);
  const size_t initial=t->body.size();
@@ -349,11 +377,11 @@ bool FinishAdopted(Transfer19 *t,const CbzPageEntry &entry,SharedBytes *out,size
  // Keep the original libcurl deadline. A busy socket can wake hundreds
  // of times in a fraction of a second, so iterations are not a timer.
  while(!done){
-  if(cancelFlag&&cancelFlag->load(std::memory_order_acquire)){
+  if((main&&main->poll())||(cancelFlag&&cancelFlag->load(std::memory_order_acquire))){
    // No curl call is executing. A replacement reader may reclaim this same
    // multi and prefix. Menu, shutdown and generation changes retire it.
    Guard guard(&service().lock);
-   if(!t->retired && t->generation==generation && osGetTime()-t->started<15000){
+   if(!main&&!t->retired && t->generation==generation && osGetTime()-t->started<15000){
     audit19::httpf("transfer_park open_id=%llu transfer_id=%u bytes=%lu url_id=%08x\n",
        (unsigned long long)audit19::currentId(),(unsigned)t->transferId,(unsigned long)t->body.size(),urlId);
     t->claimed=false;owned.release();return false;
@@ -404,18 +432,26 @@ bool FinishAdopted(Transfer19 *t,const CbzPageEntry &entry,SharedBytes *out,size
     (unsigned long long)audit19::currentId(),urlId,status,(int)rc,(unsigned long)t->body.size(),reason);
   return false;
  }
- // Copy the adopted string once, as R20 did, but outside the service lock.
+ // Decode readers take ownership of the validated string directly. Legacy
+ // vector readers retain the bounded copy, outside the service lock.
  const size_t originalCharge=t->body.capacity();
  const size_t bodySize=t->body.size();
  bool genOk=false,stored=false;size_t cachedTotal=0;int cachedPages=0;
  {Guard guard(&service().lock);if(t->retired || t->generation!=generation || (cancelFlag&&cancelFlag->load(std::memory_order_acquire)))return false;}
- SharedBytes payload=std::make_shared<const std::vector<unsigned char>>(t->body.begin(),t->body.end());
- std::string().swap(t->body);
+ CacheBuffer payload;
+ if(stringResult)payload=CacheBuffer(std::move(t->body));
+ else {
+  if(!network_buffer_guard::Allow(0,bodySize,bodySize,false)){
+   audit19::allocFailure("adopted_copy",bodySize,"heap_budget");return false;
+  }
+  payload=CacheBuffer(std::make_shared<const std::vector<unsigned char>>(t->body.begin(),t->body.end()));
+  std::string().swap(t->body);
+ }
  {
   Guard guard(&service().lock);
   if(!t->retired && t->generation==generation && !(cancelFlag&&cancelFlag->load(std::memory_order_acquire))){
    genOk=true;
-   if(originalCharge<=budget/2)stored=StoreCacheSharedLocked(entry.path,payload);
+   if(originalCharge<=budget/2)stored=StoreCacheBufferLocked(entry.path,payload);
    cachedTotal=cacheBytes;cachedPages=(int)cache.size();
   }
  }
@@ -424,19 +460,21 @@ bool FinishAdopted(Transfer19 *t,const CbzPageEntry &entry,SharedBytes *out,size
     (unsigned long long)audit19::currentId(),urlId,status,(int)CURLE_OK,(unsigned long)bodySize);
   return false;
  }
- *out=std::move(payload);
+ if(stringResult)*stringResult=std::move(payload.string);
+ else *out=std::move(payload.vector);
  if(!stored){
   audit19::httpf("cache19 open_id=%llu url_id=%08x result=cache_rejected reason=size source=prediction_reuse bytes=%lu cache_bytes=%lu cache_pages=%d\n",
-    (unsigned long long)audit19::currentId(),urlId,(unsigned long)(*out)->size(),(unsigned long)cachedTotal,cachedPages);
+    (unsigned long long)audit19::currentId(),urlId,(unsigned long)bodySize,(unsigned long)cachedTotal,cachedPages);
   return true;
  }
  audit19::httpf("cache19 open_id=%llu url_id=%08x result=store source=prediction_reuse bytes=%lu cache_bytes=%lu cache_pages=%d\n",
-   (unsigned long long)audit19::currentId(),urlId,(unsigned long)(*out)->size(),(unsigned long)cachedTotal,cachedPages);
+   (unsigned long long)audit19::currentId(),urlId,(unsigned long)bodySize,(unsigned long)cachedTotal,cachedPages);
  return true;
 }
 }
 const char *Folder(){return "manga-online:";}
 bool IsVirtual(const std::string &p){return p.compare(0,14,"manga-online:/")==0;}
+void SetLowMemory(bool enabled){Guard guard(&service().lock);lowMemory.store(enabled,std::memory_order_relaxed);budget.store(enabled?4u*1024u*1024u:12u*1024u*1024u,std::memory_order_relaxed);maxPages.store(enabled?6u:12u,std::memory_order_relaxed);while(!cache.empty()&&(cache.size()>maxPages||cacheBytes+RetiredBytesLocked()+reservedCacheBytes>budget)){RetirePayloadLocked(cache.back().bytes);cacheBytes-=cache.back().bytes.capacity();cache.pop_back();}}
 bool InitNetwork(){
  Service &s=service(); Guard guard(&s.lock); if(s.ready)return true;
  InstallHookLocked(s);
@@ -459,21 +497,55 @@ void AttachShare(void *handle){
  Service &s=service(); CURL *h=static_cast<CURL*>(handle);
  if(h&&s.share)curl_easy_setopt(h,CURLOPT_SHARE,s.share);
 }
-void Prepare(const std::string &file,const std::string &chapter,const std::vector<std::string> &urls){
+static bool PrepareImpl(const std::string &file,const std::string &chapter,const std::vector<std::string> &urls,std::vector<std::string>*owned,bool retainPrevious){
+ constexpr size_t maxUrl=2048,maxFile=1024;
+ constexpr size_t cap=m3::policy::kMaxPages*(sizeof(std::string)+sizeof(online_page_identity::Entry)+maxUrl+64)+8192;
+ if(file.empty()||file.size()>maxFile||chapter.size()>maxUrl||urls.empty()||urls.size()>m3::policy::kMaxPages)return false;
+ size_t charge=urls.size()+file.size()+chapter.size()+128;
+ if(!owned)charge+=urls.size()*sizeof(std::string);
+ if(urls.size()>=online_page_identity::kThreshold)charge+=urls.size()*sizeof(online_page_identity::Entry);
+ for(const auto&url:urls){if(url.empty()||url.size()>maxUrl)return false;if(!owned)charge+=url.size()+64;}
  std::list<Transfer19*> retired;
  size_t observedCacheBytes=0,cacheCapacity=0;int observedCachePages=0;
  {
   Guard guard(&service().lock);
   InstallHookLocked(service());
-  // Retire old transfers atomically with the generation transition. A
-  // claimed worker cannot park an old transfer after this point.
-  RetireLocked(retired);
-  const std::string next=std::string(Folder())+"/"+file;
-  if(identity!=next || referer!=chapter || pages!=urls){
+  // Only one incoming chapter can be in preparation at a time.
+  if(retainPrevious&&previousIndex.active)return false;
+  const bool same=identity.size()==14+file.size()&&identity.compare(0,14,"manga-online:/")==0&&
+   identity.compare(14,file.size(),file)==0&&referer==chapter&&pages==urls;
+  if(!same){
+   // Allocate the new identity and index before changing any reader state.
+   // If heap pressure makes this unsafe, the currently displayed chapter,
+   // its cache and in-flight requests stay completely valid.
+   if(!network_buffer_guard::Allow(0,charge,cap,false))return false;
+   std::string next=std::string(Folder())+"/"+file,nextRef=chapter;
+   std::vector<std::string> nextPages;
+   if(!owned)nextPages=urls;
+   auto nextIdentity=online_page_identity::Build(owned?urls:nextPages);
+   std::vector<unsigned char> nextRejected(urls.size(),0);
+   if(owned)nextPages.swap(*owned);
+   RetireLocked(retired);
    for(const auto &c:cache)RetirePayloadLocked(c.bytes);
    cache.clear();cacheBytes=0;RetiredBytesLocked();transferSeen19.clear();inflight19.clear();
+   previousIndex.clear();
+   if(retainPrevious&&!identity.empty()&&!pages.empty()){
+    // Transfer ownership: no copy of the old URL list and no second
+    // resident image cache. Rollback will be allocation-free for metadata.
+    previousIndex.active=true;
+    previousIndex.identity.swap(identity);previousIndex.referer.swap(referer);
+    previousIndex.pages.swap(pages);previousIndex.pageIdentity.swap(pageIdentity);previousIndex.rejected.swap(rejectedDimensions);
+   }
+   identity.swap(next);referer.swap(nextRef);pages.swap(nextPages);pageIdentity.swap(nextIdentity);rejectedDimensions.swap(nextRejected);
+  }else{
+   // Same page index: no redundant URL/string copies. Generation still
+   // changes, keeping previous transfer retirement/retry semantics.
+   if(rejectedDimensions.size()!=pages.size()&&!network_buffer_guard::Allow(0,pages.size(),m3::policy::kMaxPages,false))return false;
+   RetireLocked(retired);
+   if(!retainPrevious)previousIndex.clear();
+   rejectedDimensions.assign(pages.size(),0);
   }
-  identity=next;referer=chapter;pages=urls;++generation;rejectedDimensions.assign(pages.size(),0);
+  ++generation;
   observedCachePages=(int)cache.size();
   for(const auto &c:cache){observedCacheBytes+=c.bytes.size();cacheCapacity+=c.bytes.capacity();}
  }
@@ -501,16 +573,44 @@ void Prepare(const std::string &file,const std::string &chapter,const std::vecto
    (unsigned long long)nm.tlsMsTotal,(unsigned long long)nm.ttfbMsTotal,(unsigned long long)nm.transferMsTotal,
    (unsigned long long)nm.totalMsTotal,(unsigned long long)nm.parseMsTotal,(unsigned long long)nm.queueWaitMsTotal);
  audit19::memory("online_cache",-1,"online",(uint64_t)observedCacheBytes,observedCachePages,(uint64_t)cacheCapacity);
+ return true;
 }
-bool Index(const std::string &path,std::vector<CbzPageEntry> *entries){
+bool Prepare(const std::string&file,const std::string&chapter,const std::vector<std::string>&urls,bool retainPrevious){
+ return PrepareImpl(file,chapter,urls,nullptr,retainPrevious);
+}
+bool PrepareOwned(const std::string&file,const std::string&chapter,std::vector<std::string>&urls,bool retainPrevious){
+ return PrepareImpl(file,chapter,urls,&urls,retainPrevious);
+}
+bool RollbackPreparedTransition(){
+ std::list<Transfer19*> retired;PreviousIndex discarded;
+ {
+  Guard guard(&service().lock);
+  if(!previousIndex.active)return false;
+  RetireLocked(retired);
+  for(const auto&c:cache)RetirePayloadLocked(c.bytes);
+  cache.clear();cacheBytes=0;RetiredBytesLocked();transferSeen19.clear();inflight19.clear();
+  identity.swap(previousIndex.identity);referer.swap(previousIndex.referer);
+  pages.swap(previousIndex.pages);pageIdentity.swap(previousIndex.pageIdentity);rejectedDimensions.swap(previousIndex.rejected);
+  ++generation;std::swap(discarded,previousIndex);
+ }
+ ReleaseRetired(retired);
+ return true;
+}
+void CommitPreparedTransition(){
+ PreviousIndex discarded;{Guard guard(&service().lock);std::swap(discarded,previousIndex);}
+}
+bool Index(const std::string &path,std::vector<CbzPageEntry> *entries,bool*memoryFailure){
+ if(memoryFailure)*memoryFailure=false;
  Guard guard(&service().lock); if(!entries||path!=identity||pages.empty())return false;
- entries->clear();entries->reserve(pages.size());
- for(const auto &url:pages){CbzPageEntry e;e.path=url;e.normalized_path=referer;entries->push_back(e);}return true;
+ return online_page_index::Build(pages,referer,*entries,memoryFailure);
 }
 Connection::~Connection(){if(handle){curl_easy_cleanup(static_cast<CURL*>(handle));}}
-bool ReadShared(const CbzPageEntry &entry,SharedBytes *result,size_t max_bytes,const std::atomic<bool> *cancelFlag, Connection *connection){
+static bool ReadSharedImpl(const CbzPageEntry &entry,SharedBytes *result,size_t max_bytes,const std::atomic<bool> *cancelFlag, Connection *connection,std::shared_ptr<const std::string>* stringResult){
  if(!result)return false;
- result->reset();
+ MainCancelState foreground(!cancelFlag&&connection&&connection->mainCancel?connection:nullptr);
+ MainCancelState *main=foreground.connection?&foreground:nullptr;
+ if(main)cancelFlag=&foreground.cancelled;
+ result->reset();if(stringResult)stringResult->reset();
  if(entry.path.compare(0,8,"https://")!=0)return false; const uint32_t urlId=UrlHash(entry.path);
  unsigned gen=0; bool generationBound=false;
  bool cacheHit=false,cacheOversize=false;size_t cachedSize=0;
@@ -532,7 +632,7 @@ bool ReadShared(const CbzPageEntry &entry,SharedBytes *result,size_t max_bytes,c
     Guard guard(&service().lock);
     if((cancelFlag&&cancelFlag->load(std::memory_order_acquire)) ||
        (generationBound&&gen!=generation) || entry.normalized_path!=referer ||
-       std::find(pages.begin(),pages.end(),entry.path)==pages.end())return false;
+       !online_page_identity::Contains(pageIdentity,pages,entry.path,urlId))return false;
     gen=generation;generationBound=true;
     for(auto i=cache.begin();i!=cache.end();++i)if(i->url==entry.path){
      cacheHit=true;cachedSize=i->bytes.size();
@@ -541,7 +641,7 @@ bool ReadShared(const CbzPageEntry &entry,SharedBytes *result,size_t max_bytes,c
      cache.splice(cache.begin(),cache,i);hitCacheBytes=cacheBytes;hitCachePages=(int)cache.size();
      break;
     }
-    if(!cacheHit&&DimensionsRejectedLocked(entry.path)){
+    if(!cacheHit&&DimensionsRejectedLocked(entry.path,urlId)){
      audit19::httpf("page19 open_id=%llu url_id=%08x reason=dimensions_cached\n",
        (unsigned long long)audit19::currentId(),urlId);
      return false;
@@ -571,7 +671,7 @@ bool ReadShared(const CbzPageEntry &entry,SharedBytes *result,size_t max_bytes,c
     audit19::httpf("transfer_wait open_id=%llu url_id=%08x reason=%s\n",(unsigned long long)audit19::currentId(),urlId,busyReason);
     busyLogged=true;
    }
-   if(cancelFlag&&cancelFlag->load(std::memory_order_acquire))return false;
+   if((main&&main->poll())||(cancelFlag&&cancelFlag->load(std::memory_order_acquire)))return false;
    if(spins>=7500){
     audit19::httpf("transfer_wait_timeout open_id=%llu url_id=%08x\n",(unsigned long long)audit19::currentId(),urlId);
     return false;
@@ -590,8 +690,15 @@ bool ReadShared(const CbzPageEntry &entry,SharedBytes *result,size_t max_bytes,c
     return false;
    }
    if(hit.vector)*result=std::move(hit.vector);
+   else if(hit.string&&stringResult){
+    // Immutable string remains cache-accounted and pinned across eviction.
+    *stringResult=std::move(hit.string);
+   }
    else if(hit.string){
     // The string is pinned across eviction. No full-size allocation under the lock.
+    if(!network_buffer_guard::Allow(0,hit.string->size(),hit.string->size(),false)){
+     audit19::allocFailure("cache_string_copy",hit.string->size(),"heap_budget");return false;
+    }
     SharedBytes converted=std::make_shared<const std::vector<unsigned char>>(hit.string->begin(),hit.string->end());
     {Guard guard(&service().lock);
      if(gen!=generation||(cancelFlag&&cancelFlag->load(std::memory_order_acquire)))return false;
@@ -617,7 +724,7 @@ bool ReadShared(const CbzPageEntry &entry,SharedBytes *result,size_t max_bytes,c
   }
   if(claimed){
    audit19::httpf("transfer_reuse open_id=%llu url_id=%08x source=prediction state=claimed bytes=%lu\n",(unsigned long long)audit19::currentId(),urlId,(unsigned long)claimed->body.size());
-   const bool adopted=FinishAdopted(claimed,entry,result,max_bytes,cancelFlag);
+   const bool adopted=FinishAdopted(claimed,entry,result,max_bytes,cancelFlag,main,stringResult);
    claimed=nullptr;
    if(adopted)return true;
    if(cancelFlag&&cancelFlag->load(std::memory_order_acquire))return false;
@@ -636,7 +743,7 @@ bool ReadShared(const CbzPageEntry &entry,SharedBytes *result,size_t max_bytes,c
  if(!InitNetwork())return false;
  const unsigned transferId=audit19::nextTransfer();
  std::vector<unsigned char> data;auto out=&data;
- Sink sink{out,std::min(max_bytes,m3::policy::kMaxResponseBytes),cancelFlag};
+ Sink sink{out,std::min(max_bytes,m3::policy::kMaxResponseBytes),cancelFlag,main};
  Connection once;
  Connection &transport = connection ? *connection : once;
  if(!transport.handle)transport.handle=curl_easy_init();
@@ -672,7 +779,7 @@ bool ReadShared(const CbzPageEntry &entry,SharedBytes *result,size_t max_bytes,c
    rc==CURLE_OPERATION_TIMEDOUT||rc==CURLE_SSL_CONNECT_ERROR||
    rc==CURLE_GOT_NOTHING||rc==CURLE_SEND_ERROR||rc==CURLE_RECV_ERROR);
  if(transient && out->empty() && !(cancelFlag&&cancelFlag->load(std::memory_order_acquire))){
-  if(!WaitRetryBackoff(cancelFlag))rc=CURLE_ABORTED_BY_CALLBACK;
+  if(!WaitRetryBackoff(cancelFlag,main))rc=CURLE_ABORTED_BY_CALLBACK;
   else {
    audit19::httpf("transfer_retry open_id=%llu url_id=%08x curl=%d\n",
      (unsigned long long)audit19::currentId(),urlId,(int)rc);
@@ -731,10 +838,21 @@ bool ReadShared(const CbzPageEntry &entry,SharedBytes *result,size_t max_bytes,c
  }
  return ok;
 }
+bool ReadShared(const CbzPageEntry &entry,SharedBytes *result,size_t max_bytes,const std::atomic<bool> *cancelFlag,Connection *connection){
+ return ReadSharedImpl(entry,result,max_bytes,cancelFlag,connection,nullptr);
+}
+namespace {
+bool ReadEncodedImpl(const CbzPageEntry &entry,EncodedBytes *out,size_t cap,const std::atomic<bool>*cancel,Connection *connection){
+ return out&&ReadSharedImpl(entry,&out->vec,cap,cancel,connection,&out->text);
+}
+struct InstallEncodedRead { InstallEncodedRead(){encodedReadHook()=&ReadEncodedImpl;} };
+static const InstallEncodedRead installEncodedRead;
+}
 bool Read(const CbzPageEntry &entry,std::vector<unsigned char> *out,size_t max_bytes,const std::atomic<bool> *cancelFlag, Connection *connection){
  if(!out)return false;
  out->clear();SharedBytes payload;
  if(!ReadShared(entry,&payload,max_bytes,cancelFlag,connection))return false;
+ if(!network_buffer_guard::Allow(out->capacity(),payload->size(),max_bytes,false))return false;
  out->assign(payload->begin(),payload->end());return true;
 }
 
@@ -745,7 +863,7 @@ bool Prime15(const std::string &chapter,const std::string &url,std::string data)
  const size_t size=data.size();
  const size_t charge=data.capacity();
  Guard guard(&service().lock);
- if(chapter!=referer||std::find(pages.begin(),pages.end(),url)==pages.end())return false;
+ if(chapter!=referer||!online_page_identity::Contains(pageIdentity,pages,url,UrlHash(url)))return false;
  for(const auto &item:cache)if(item.url==url)return true;
  if(charge>budget/2 || cacheBytes+RetiredBytesLocked()+reservedCacheBytes+charge>budget || cache.size()>=maxPages){
   audit19::httpf("cache19 open_id=%llu url_id=%08x result=prime_rejected bytes=%lu capacity=%lu reason=%s cache_bytes=%lu cache_pages=%d\n",

@@ -4,6 +4,7 @@
 #include <new>
 
 #include "shared/debug_log.h"
+#include "shared/network_buffer_guard.h"
 
 bool Text::IsWideTopScreenCapable() {
   if (wide_top_capable_ < 0) {
@@ -25,6 +26,9 @@ bool Text::SetTopScreenWideMode(bool wide) {
     return true;
   if (wide) {
     if (!IsWideTopScreenCapable())
+      return false;
+    constexpr size_t bytes = 240u * 800u * 5u;
+    if (!network_buffer_guard::Allow(0,bytes,bytes,false))
       return false;
     u16 *pixels = new (std::nothrow) u16[240 * 800];
     if (!pixels) {
@@ -55,7 +59,10 @@ bool Text::SetTopScreenWideMode(bool wide) {
   wide_top_valid_ = false;
   wide_top_ui_dirty_.valid = false;
   screenleft_hw_sync = framebuffer_blit_utils::PhysicalFramebufferSyncState();
-  MarkScreenDirty(screenleft);
+  // The GSP wide flag takes effect at the next presentation. Mark both
+  // screens so a valid lower buffer can trigger that flip even if libctru
+  // still reports the old top geometry for this frame.
+  MarkAllScreensDirty();
   DBG_LOGF(reporter_, "WIDE: active=%d buffer_bytes=%u logical=%dx%d",
            wide ? 1 : 0, wide ? 240u * 800u * 5u : 0u,
            LogicalWidthFor(true), LogicalHeightFor(true));

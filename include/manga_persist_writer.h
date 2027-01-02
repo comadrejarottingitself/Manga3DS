@@ -2,12 +2,13 @@
 // One low-priority worker thread executes pure file-write jobs in FIFO order:
 // return bookmark/progress first, then reconstructible page-index cache jobs.
 // The worker never touches main-thread containers; it only receives snapshot
-// strings/vectors and returns small results. Main drains before reads/writes
+// strings/vectors and returns the committed progress snapshot by move. Main drains before reads/writes
 // that must observe the new data and before shutdown/suspend.
 #pragma once
 
 #include <cstdint>
 #include <deque>
+#include <iterator>
 #include <string>
 #include <utility>
 #include <vector>
@@ -45,6 +46,9 @@ struct Result {
   bool retried0 = false, retried1 = false;
   uint64_t ms0 = 0, ms1 = 0;
   std::string idxKey;
+  // Ownership of exactly the bytes acknowledged by the progress executor.
+  // Failed writes never carry a successful snapshot back to the main thread.
+  std::string progressText;
   bool trimCleared = false;
 };
 
@@ -59,8 +63,7 @@ class Writer {
     exec_ = fn;
   }
 
-  uint64_t submitReturn(const Job &job) {
-    Job j = job;
+  uint64_t submitReturn(Job j) {
     bool sync = false;
     {
       Lock g(&lock_);
@@ -76,7 +79,7 @@ class Writer {
 
   uint64_t submitIndex(const std::string &idxKey, const std::string &parent,
                        const std::string &chapter,
-                       const std::vector<std::string> &urls) {
+                       std::vector<std::string> urls) {
     Lock g(&lock_);
     for (size_t i = 0; i < jobs_.size(); ++i) {
       if (jobs_[i].kind != Kind::Index) continue;
@@ -84,7 +87,7 @@ class Writer {
       j.idxKey = idxKey;
       j.parent = parent;
       j.chapter = chapter;
-      j.urls = urls;
+      j.urls = std::move(urls);
       return j.id;
     }
     // Page-URL indexes are reconstructible cache only. On memory-pressure
@@ -97,7 +100,7 @@ class Writer {
     j.idxKey = idxKey;
     j.parent = parent;
     j.chapter = chapter;
-    j.urls = urls;
+    j.urls = std::move(urls);
     jobs_.push_back(std::move(j));
     return seq_;
   }
@@ -215,11 +218,22 @@ class Writer {
 
   void appendDoneLocked(std::vector<Result> &out) {
     if (done_.empty()) return;
-    out.insert(out.end(), done_.begin(), done_.end());
+    out.insert(out.end(), std::make_move_iterator(done_.begin()),
+               std::make_move_iterator(done_.end()));
     done_.clear();
   }
 
-  uint64_t runSync(const Job &job) {
+  static void execute(Job &job, Result &r, Executor ex) {
+    // A missing/failing executor must explicitly acknowledge progress.
+    // Bookmark failure does not invalidate a separately successful progress
+    // write. Keep ownership of the exact snapshot, never reserialize RAM here.
+    if (job.hasProgress) r.ok1 = false;
+    r.ok = ex ? ex(job, r) : false;
+    if (job.kind == Kind::Return && job.hasProgress && r.ok1)
+      r.progressText = std::move(job.progress.text);
+  }
+
+  uint64_t runSync(Job &job) {
     Result r;
     r.id = job.id;
     r.kind = job.kind;
@@ -229,7 +243,7 @@ class Writer {
       Lock g(&lock_);
       ex = exec_;
     }
-    r.ok = ex ? ex(job, r) : false;
+    execute(job, r, ex);
     {
       Lock g(&lock_);
       done_.push_back(std::move(r));
@@ -261,7 +275,7 @@ class Writer {
         r.id = job.id;
         r.kind = job.kind;
         r.idxKey = job.idxKey;
-        r.ok = ex ? ex(job, r) : false;
+        execute(job, r, ex);
         {
           Lock g(&lock_);
           hasActive_ = false;

@@ -11,6 +11,11 @@
 #include <thread>
 #include <vector>
 
+static bool fail_worker_alloc=false;
+static bool retry_fixture=false; static int retry_decodes=0;
+void* operator new(size_t n,const std::nothrow_t&) noexcept{if(fail_worker_alloc){fail_worker_alloc=false;return nullptr;}try{return ::operator new(n);}catch(...){return nullptr;}}
+void operator delete(void*p,const std::nothrow_t&) noexcept{::operator delete(p);}
+
 CbzArchiveReader::CbzArchiveReader() : archive_(nullptr) {}
 CbzArchiveReader::~CbzArchiveReader() {}
 namespace battery_utils {
@@ -21,11 +26,12 @@ bool IndexCbzArchiveEntries(const std::string &, std::vector<CbzPageEntry> *) {
   return false;
 }
 bool ReadCbzArchiveEntryBytes(const std::string &, const CbzPageEntry &,
-                              std::vector<unsigned char> *, size_t) {
+                              std::vector<unsigned char> *out, size_t) {
+  if(retry_fixture&&out){out->assign(12,'x');return true;}
   return false;
 }
 bool DecodeCbzPageImage(const std::vector<unsigned char> &, int, int, int,
-                        CbzDecodedPage *, bool) { return false; }
+                        CbzDecodedPage *, bool) { if(retry_fixture)++retry_decodes;return false; }
 bool DecodeCbzPageImageWithContext(const std::vector<unsigned char> &bytes, int z, int w, int h,
                                    CbzDecodedPage *out, fz_context **,
                                    const raster_image::Rgb8Sink *, bool online) {
@@ -77,6 +83,22 @@ int main() {
   const std::string slowUrl = base + "/img/trickle-worker/p1.jpg";
   const std::string chapter = base + "/chapter/worker-one";
 
+  // Execute the actual worker decoding loop against an identical encoded
+  // fixture; only the decoder outcome is substituted.
+  { Book::CbzState::CbzWorker job; Book::CbzState::AdjacentSlot slot; CbzPageEntry entry;
+    retry_fixture=true;retry_decodes=0;CbzDecodeRetryState()=false;
+    check(!BuildCbzSlotFromPage("local-fixture.cbz",entry,0,4,6,240,400,240,320,&slot,nullptr,nullptr,job),
+          "permanent worker decode failure");
+    check(retry_decodes==1,"permanent worker error tried once");
+    retry_decodes=0;CbzDecodeRetryState()=true;
+    check(!BuildCbzSlotFromPage("local-fixture.cbz",entry,0,4,6,240,400,240,320,&slot,nullptr,nullptr,job),
+          "transient worker decode failure");
+    check(retry_decodes==5,"worker retains all lower zoom retries");
+    retry_fixture=false;CbzDecodeRetryState()=true;
+    puts("PASS permanent worker decode stops after one attempt; transient retains five"); }
+  // A failed worker allocation must leave the synchronous path available.
+  {Book::CbzState state;state.is_new_3ds=true;state.archive_path="manga-online:/allocation.cbz";
+   fail_worker_alloc=true;InitCbzWorker(&state);check(!state.worker&&state.worker_init_attempted,"worker OOM falls back without process abort");}
   // 1. Idle virtual CBZ worker: primary + ahead threads created and released.
   int join0 = hostJoinCount, free0 = hostFreeCount;
   {
@@ -116,7 +138,12 @@ int main() {
     check(statCount(stats,"/img/trickle-resize/p1.jpg")==1,"resize single request");
     ShutdownCbzWorker(&state);
   }
-  // 2. In-flight compressed online job cancelled by shutdown.
+  // The retired resize generation must reject a stale URL without networking.
+  {CbzPageEntry stale;stale.path=slowUrl;stale.normalized_path=chapter;std::vector<unsigned char> bytes;
+   check(!manga_online::Read(stale,&bytes,3u*1024u*1024u)&&statCount(stats,"/img/trickle-worker/p1.jpg")==0,"stale URL rejected before request");}
+  // 2. In-flight compressed online job cancelled by shutdown. Publish the
+  // actual current chapter/index before submission, as the real reader does.
+  manga_online::Prepare("Online - cancel.cbz",chapter,{slowUrl});
   join0 = hostJoinCount;
   free0 = hostFreeCount;
   {
@@ -133,8 +160,8 @@ int main() {
     w->job_entry = entries.front();
     std::vector<CbzPageEntry>().swap(entries);
     w->job_page_index = 0;
-    w->job_pending = true;
     w->job_submitted = true;
+    __atomic_store_n(&w->job_pending,true,__ATOMIC_RELEASE);
     LightEvent_Signal(&w->submit_event);
     // Wait until the worker's HTTP request reached the fixture server.
     for (int i = 0; i < 500 &&

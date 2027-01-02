@@ -442,9 +442,43 @@ void TestWideFramebufferRepeatsLogicalPixelsWithoutChangingSize() {
   }
 }
 
+// Native wide page pixels are not ordinary 400px UI pixels. Exercise every
+// physical sample, including the second half that some emulators crop.
+void TestNativeWideFramebufferFullImage() {
+  using namespace framebuffer_blit_utils;
+  const auto geometry = MakeFramebufferGeometry(240, 800);
+  for (unsigned char orientation : {0, 1, 2}) {
+    const bool landscape = orientation == 2;
+    const int width = landscape ? 800 : 240;
+    const int height = landscape ? 240 : 800;
+    std::vector<uint16_t> input(width * height);
+    for (int y = 0; y < height; ++y)
+      for (int x = 0; x < width; ++x)
+        input[y * width + x] = (uint16_t)(((x * 7 + y * 13) & 31) << 11 |
+                                        ((x * 3 + y * 5) & 63) << 5 |
+                                        ((x * 11 + y * 17) & 31));
+    std::vector<uint8_t> result(geometry.byte_size + 16, 0xA5);
+    ConvertDirtyScreenToCache(result.data(), geometry, input.data(),
+        width, width, height, orientation, MakeDirtyRect(0,0,240,400), true, false);
+    for (int col = 0; col < 800; ++col)
+      for (int row = 0; row < 240; ++row) {
+        const int x = landscape ? col : orientation == 1 ? row : 239-row;
+        const int y = landscape ? 239-row : orientation == 1 ? col : 799-col;
+        const uint16_t pixel = input[y * width + x];
+        const size_t off = (col * 240 + row) * 3u;
+        ExpectEqByte("native wide blue", result[off], (pixel & 31) << 3);
+        ExpectEqByte("native wide green", result[off+1], ((pixel >> 5) & 63) << 2);
+        ExpectEqByte("native wide red", result[off+2], ((pixel >> 11) & 31) << 3);
+      }
+    for (size_t i = geometry.byte_size; i < result.size(); ++i)
+      ExpectEqByte("native wide guard", result[i], 0xA5);
+  }
+}
+
 } // namespace
 
 int main() {
+  TestNativeWideFramebufferFullImage();
   TestWideFramebufferRepeatsLogicalPixelsWithoutChangingSize();
   TestPortraitGeometry();
   TestLandscapeGeometry();

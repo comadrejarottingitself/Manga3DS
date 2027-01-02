@@ -245,6 +245,34 @@ inline void StoreLogicalPixel(uint8_t *dst, const FramebufferGeometry &geometry,
 
 // Ordinary/native-density surfaces write contiguous physical spans. Landscape
 // uses short row tiles so strided source reads can reuse nearby cache lines.
+inline uint32_t PackBgr888(uint16_t pixel, bool preserve_white) {
+  if (preserve_white && pixel == 0xFFFF) return 0xFFFFFFu;
+  return ((uint32_t)(pixel & 0x001Fu) << 3) |
+         ((uint32_t)(pixel & 0x07E0u) << 5) |
+         ((uint32_t)(pixel & 0xF800u) << 8);
+}
+inline void ConvertContiguousBgrSpan(uint8_t *out,const uint16_t *src,int count,
+                                     int source_step,bool preserve_white) {
+  int i=0;
+  auto single=[&](){
+    const uint32_t c=PackBgr888(src[i*source_step],preserve_white);
+    out[0]=(uint8_t)c;out[1]=(uint8_t)(c>>8);out[2]=(uint8_t)(c>>16);
+    ++i;out+=3;
+  };
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+  while (i<count && ((uintptr_t)out & 3u)) single();
+  while (i+4<=count) {
+    const uint32_t c0=PackBgr888(src[i*source_step],preserve_white);
+    const uint32_t c1=PackBgr888(src[(i+1)*source_step],preserve_white);
+    const uint32_t c2=PackBgr888(src[(i+2)*source_step],preserve_white);
+    const uint32_t c3=PackBgr888(src[(i+3)*source_step],preserve_white);
+    const uint32_t words[]={c0|(c1<<24),(c1>>8)|(c2<<16),(c2>>16)|(c3<<8)};
+    memcpy(__builtin_assume_aligned(out,4),words,sizeof(words));
+    i+=4;out+=12;
+  }
+#endif
+  while(i<count) single();
+}
 inline void ConvertLogicalRgb565RegionToPhysicalBgr888(
     uint8_t *dst, const FramebufferGeometry &geometry, const uint16_t *src,
     int src_stride, int x0, int y0, int x1, int y1,
@@ -269,36 +297,14 @@ inline void ConvertLogicalRgb565RegionToPhysicalBgr888(
       }
     }
   } else if (orientation_utils::IsTurnedRight(orientation)) {
-    for (int sy = y0; sy < y1; ++sy) {
-      const uint16_t *row = src + (size_t)sy * src_stride;
-      uint8_t *out = dst + ((size_t)sy * geometry.stride + x0) * 3u;
-      for (int sx = x0; sx < x1; ++sx, out += 3) {
-        const uint16_t pixel = row[sx];
-        if (preserve_white && pixel == 0xFFFF) {
-          out[0] = out[1] = out[2] = 0xFF;
-        } else {
-          out[0] = (uint8_t)((pixel & 0x1F) << 3);
-          out[1] = (uint8_t)(((pixel >> 5) & 0x3F) << 2);
-          out[2] = (uint8_t)(((pixel >> 11) & 0x1F) << 3);
-        }
-      }
+    for(int sy=y0;sy<y1;++sy){
+      uint8_t*out=dst+((size_t)sy*geometry.stride+x0)*3u;
+      ConvertContiguousBgrSpan(out,src+(size_t)sy*src_stride+x0,x1-x0,1,preserve_white);
     }
-  } else {
-    for (int sy = y1 - 1; sy >= y0; --sy) {
-      const uint16_t *row = src + (size_t)sy * src_stride;
-      uint8_t *out = dst +
-          ((size_t)(geometry.phys_width - 1 - sy) * geometry.stride +
-           geometry.stride - x1) * 3u;
-      for (int sx = x1 - 1; sx >= x0; --sx, out += 3) {
-        const uint16_t pixel = row[sx];
-        if (preserve_white && pixel == 0xFFFF) {
-          out[0] = out[1] = out[2] = 0xFF;
-        } else {
-          out[0] = (uint8_t)((pixel & 0x1F) << 3);
-          out[1] = (uint8_t)(((pixel >> 5) & 0x3F) << 2);
-          out[2] = (uint8_t)(((pixel >> 11) & 0x1F) << 3);
-        }
-      }
+  }else{
+    for(int sy=y1-1;sy>=y0;--sy){
+      uint8_t*out=dst+((size_t)(geometry.phys_width-1-sy)*geometry.stride+geometry.stride-x1)*3u;
+      ConvertContiguousBgrSpan(out,src+(size_t)sy*src_stride+x1-1,x1-x0,-1,preserve_white);
     }
   }
 }

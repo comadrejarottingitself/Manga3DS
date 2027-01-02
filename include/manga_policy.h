@@ -74,9 +74,9 @@ inline bool ValidPageSource(int w, int h) {
 // ordinary source cap or apply this exception to another raster format.
 static const uint64_t kMaxSpreadPixels = 8000000ull;
 static const int kSpreadMinL2Factor = 2; // at most ceil(w/4)*ceil(h/4)
-inline bool ValidLargeJpegSpread(const unsigned char *data, size_t size,
-                                 int w, int h) {
-  if (!data || size < 4 || size > kMaxResponseBytes || w < h || h <= 0 ||
+inline bool ValidLargeJpegSampled(const unsigned char *data, size_t size,
+                                 int w, int h, bool requireSpread) {
+  if (!data || size < 4 || size > kMaxResponseBytes || (requireSpread && w < h) || w <= 0 || h <= 0 ||
       w > (int)kMaxSourceDim || h > (int)kMaxSourceDim ||
       uint64_t(w)*uint64_t(h) <= kMaxSourcePixels ||
       uint64_t(w)*uint64_t(h) > kMaxSpreadPixels ||
@@ -138,6 +138,8 @@ inline bool ValidLargeJpegSpread(const unsigned char *data, size_t size,
   }
   return false;
 }
+inline bool ValidLargeJpegSpread(const unsigned char *data,size_t size,int w,int h){return ValidLargeJpegSampled(data,size,w,h,true);}
+inline bool ValidLocalPageSource(const unsigned char *data,size_t size,int w,int h){return ValidPageSource(w,h)||ValidLargeJpegSampled(data,size,w,h,false);}
 inline bool ValidOnlinePageSource(const unsigned char *data, size_t size,
                                   int w, int h) {
   return ValidPageSource(w,h) || ValidLargeJpegSpread(data,size,w,h);

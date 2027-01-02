@@ -8,6 +8,10 @@
 #include <stdio.h>
 #include <string.h>
 #include <algorithm>
+#include <sys/stat.h>
+#include <cerrno>
+#include <unistd.h>
+#include "shared/network_buffer_guard.h"
 
 #include "settings/prefs_file_utils.h"
 
@@ -67,29 +71,64 @@ struct Reader {
   }
 };
 
-bool ReadWholeFile(const std::string &path, std::string *out) {
-  FILE *fp = fopen(path.c_str(), "rb");
-  if (!fp)
-    return false;
-  out->clear();
-  char buf[1024];
-  bool ok = true;
-  for (;;) {
-    const size_t n = fread(buf, 1, sizeof(buf), fp);
-    if (n > 0) {
-      if (out->size() + n > kMaxFileSize) {
-        ok = false;
-        break;
-      }
-      out->append(buf, n);
-    }
-    if (n < sizeof(buf)) {
-      ok = ferror(fp) == 0;
-      break;
-    }
+enum class ReadState { Missing,Unavailable,Bytes };
+bool Missing(const std::string&path){struct stat st{};errno=0;return stat(path.c_str(),&st)!=0&&errno==ENOENT;}
+ReadState ReadWholeFile(const std::string &path, std::string *out) {
+  out->clear();FILE *fp = fopen(path.c_str(), "rb");
+  if (!fp) { std::string().swap(*out);return Missing(path)?ReadState::Missing:ReadState::Unavailable; }
+  struct stat info{};
+  if (fstat(fileno(fp), &info) != 0 || !S_ISREG(info.st_mode) || info.st_size < 0 ||
+      uint64_t(info.st_size) > kMaxFileSize ||
+      !network_buffer_guard::Allow(out->capacity(),(size_t)info.st_size,kMaxFileSize,true)) {
+    fclose(fp);std::string().swap(*out);return ReadState::Unavailable;
   }
-  fclose(fp);
-  return ok;
+  out->reserve((size_t)info.st_size);
+  char buf[4096];bool ok=true;
+  for(;;){
+    const size_t n=fread(buf,1,sizeof(buf),fp);
+    if(n){if(n>kMaxFileSize-out->size()||!network_buffer_guard::Allow(out->capacity(),out->size()+n,kMaxFileSize,true)){ok=false;break;}out->append(buf,n);}
+    if(n<sizeof(buf)){ok=ferror(fp)==0&&feof(fp);break;}
+  }
+  if(out->size()!=(size_t)info.st_size)ok=false;
+  if(fclose(fp)!=0)ok=false;
+  if(!ok){std::string().swap(*out);return ReadState::Unavailable;}
+  return ReadState::Bytes;
+}
+bool ExactFile(const std::string&path,const std::string&expected){
+ FILE*f=fopen(path.c_str(),"rb");if(!f)return false;char buf[4096];size_t at=0;bool ok=true;
+ while(at<expected.size()){size_t want=std::min(sizeof buf,expected.size()-at),n=fread(buf,1,want,f);if(n!=want||expected.compare(at,n,buf,n)!=0){ok=false;break;}at+=n;}
+ if(ok&&(fgetc(f)!=EOF||ferror(f)))ok=false;if(fclose(f)!=0)ok=false;return ok;
+}
+uint64_t Fingerprint(const std::string&bytes){uint64_t h=14695981039346656037ull;for(unsigned char c:bytes)h=(h^c)*1099511628211ull;return h;}
+bool FingerprintMatches(const std::string&path,size_t size,uint64_t expected){
+ FILE*f=fopen(path.c_str(),"rb");if(!f)return false;char buf[4096];size_t total=0;uint64_t h=14695981039346656037ull;bool ok=true;
+ for(;;){size_t n=fread(buf,1,sizeof(buf),f);if(n>size-total){ok=false;break;}total+=n;for(size_t i=0;i<n;++i)h=(h^(unsigned char)buf[i])*1099511628211ull;if(n<sizeof(buf)){ok=feof(f)&&ferror(f)==0;break;}}
+ if(fclose(f)!=0)ok=false;return ok&&total==size&&h==expected;
+}
+bool RestorePrimary(const std::string&path,const std::string&backup,ReadState state,const std::string&raw,const std::string&valid){
+ if(state!=ReadState::Missing&&state!=ReadState::Bytes)return false;
+ auto unchanged=[&](){return state==ReadState::Missing?Missing(path):ExactFile(path,raw);};
+ if(!unchanged()||!ExactFile(backup,valid))return false;
+ const std::string tmp=path+".restore.new";struct stat st{};errno=0;
+ if(stat(tmp.c_str(),&st)==0){if(!S_ISREG(st.st_mode))return false;}else if(errno!=ENOENT)return false;
+ FILE*f=fopen(tmp.c_str(),"wb");if(!f)return false;
+ bool ok=fwrite(valid.data(),1,valid.size(),f)==valid.size()&&fflush(f)==0;
+ #ifdef __3DS__
+ if(ok&&fsync(fileno(f))!=0)ok=false;
+ #endif
+ if(fclose(f)!=0)ok=false;
+ if(!ok||!ExactFile(tmp,valid)||!unchanged()||!ExactFile(backup,valid)){remove(tmp.c_str());return false;}
+ if(state==ReadState::Bytes){
+  bool preserved=false;
+  for(int n=1;n<=10;++n){const std::string name=path+".corrupt"+(n==1?std::string():"."+std::to_string(n));
+   if(!Missing(name))continue;
+   if(rename(path.c_str(),name.c_str())!=0)break;
+   preserved=ExactFile(name,raw);break;
+  }
+  if(!preserved){remove(tmp.c_str());return false;}
+ }
+ if(rename(tmp.c_str(),path.c_str())!=0){remove(tmp.c_str());return false;}
+ return ExactFile(path,valid)&&ExactFile(backup,valid);
 }
 
 }  // namespace
@@ -202,6 +241,9 @@ const BookStats *Store::Find(const std::string &key) const {
 }
 
 BookStats *Store::GetOrCreate(const std::string &key) {
+  auto it=books_.find(key);if(it!=books_.end())return &it->second;
+  if(key.size()>kMaxKeyLen||books_.size()>=kMaxBooks||
+     !network_buffer_guard::Allow(0,key.size()+128,kMaxKeyLen+128,false))return nullptr;
   return &books_[key];
 }
 
@@ -335,8 +377,8 @@ uint32_t Store::SecondsPerPage(const BookStats &b) {
   return v ? v : 1;
 }
 
-void Store::SetFinished(const std::string &key, bool finished, uint32_t wall) {
-  BookStats *b = GetOrCreate(key);
+bool Store::SetFinished(const std::string &key, bool finished, uint32_t wall) {
+  BookStats *b = GetOrCreate(key);if(!b)return false;
   if (finished) {
     if (!b->finished) {
       b->finished = 1;
@@ -348,49 +390,47 @@ void Store::SetFinished(const std::string &key, bool finished, uint32_t wall) {
     b->finished = 0;
     b->finished_at = 0;
   }
-  dirty_ = true;
+  dirty_ = true;return true;
 }
 
 void Store::Serialize(std::string *out) const {
-  std::string payload;
-  PutU32(&payload, total_seconds_);
-  PutU32(&payload, total_pages_);
-  PutU32(&payload, total_sessions_);
-  PutU32(&payload, best_streak_);
-  PutU32(&payload, (uint32_t)days_.size());
+  // Build the payload directly in its final buffer, then fill the header.
+  // Avoid a second potentially multi-megabyte string at Old 3DS save time.
+  out->clear();out->append((const char *)kMagic,4);PutU16(out,kFormatVersion);PutU16(out,0);PutU32(out,0);PutU32(out,0);
+  PutU32(out, total_seconds_);
+  PutU32(out, total_pages_);
+  PutU32(out, total_sessions_);
+  PutU32(out, best_streak_);
+  PutU32(out, (uint32_t)days_.size());
   for (size_t i = 0; i < days_.size(); i++) {
-    PutU32(&payload, days_[i].day);
-    PutU32(&payload, days_[i].seconds);
+    PutU32(out, days_[i].day);
+    PutU32(out, days_[i].seconds);
   }
-  PutU32(&payload, (uint32_t)books_.size());
+  PutU32(out, (uint32_t)books_.size());
   for (std::map<std::string, BookStats>::const_iterator it = books_.begin();
        it != books_.end(); ++it) {
     const BookStats &b = it->second;
     const std::string &k = it->first;
     const uint32_t klen = k.size() > kMaxKeyLen ? kMaxKeyLen : (uint32_t)k.size();
-    PutU16(&payload, klen);
-    payload.append(k, 0, klen);
-    PutU32(&payload, b.total_seconds);
-    PutU32(&payload, b.sessions);
-    PutU32(&payload, b.pages_read);
-    PutU32(&payload, b.first_read);
-    PutU32(&payload, b.last_read);
-    PutU32(&payload, b.finished_at);
-    PutU16(&payload, b.progress_permille);
-    PutU16(&payload, b.furthest_permille);
-    PutU8(&payload, b.finished);
+    PutU16(out, klen);
+    out->append(k, 0, klen);
+    PutU32(out, b.total_seconds);
+    PutU32(out, b.sessions);
+    PutU32(out, b.pages_read);
+    PutU32(out, b.first_read);
+    PutU32(out, b.last_read);
+    PutU32(out, b.finished_at);
+    PutU16(out, b.progress_permille);
+    PutU16(out, b.furthest_permille);
+    PutU8(out, b.finished);
   }
-  out->clear();
-  out->append((const char *)kMagic, 4);
-  PutU16(out, kFormatVersion);
-  PutU16(out, 0);
-  PutU32(out, (uint32_t)payload.size());
-  PutU32(out, Fnv1a((const unsigned char *)payload.data(), payload.size()));
-  out->append(payload);
+  const uint32_t length=(uint32_t)(out->size()-kHeaderSize);
+  const uint32_t checksum=Fnv1a((const unsigned char*)out->data()+kHeaderSize,length);
+  for(unsigned i=0;i<4;i++){(*out)[8+i]=(char)(length>>(8*i));(*out)[12+i]=(char)(checksum>>(8*i));}
 }
 
 bool Store::Parse(const unsigned char *data, size_t size) {
-  Clear();
+  Clear();parse_deferred_=false;
   if (!data || size < kHeaderSize || size > kMaxFileSize ||
       memcmp(data, kMagic, 4) != 0)
     return false;
@@ -416,6 +456,13 @@ bool Store::Parse(const unsigned char *data, size_t size) {
     Clear();
     return false;
   }
+  Reader probe=r;probe.p+=day_count*8u;probe.left-=day_count*8u;
+  const uint32_t declared_books=probe.U32();
+  if(!probe.ok||declared_books>kMaxBooks||declared_books>probe.left/31u){Clear();return false;}
+  const size_t needed=payload_len+(size_t)declared_books*112u+(size_t)day_count*16u+4096u;
+  const size_t ceiling=kMaxFileSize+(size_t)kMaxBooks*112u+(size_t)kMaxDayHistory*32u+4096u;
+  if(!network_buffer_guard::Allow(0,needed,ceiling,false)){Clear();parse_deferred_=true;return false;}
+  days_.reserve(day_count);
   for (uint32_t i = 0; i < day_count; i++) {
     DayEntry e;
     e.day = r.U32();
@@ -427,14 +474,16 @@ bool Store::Parse(const unsigned char *data, size_t size) {
     days_.push_back(e);
   }
   const uint32_t book_count = r.U32();
-  if (!r.ok || book_count > kMaxBooks) {
+  if (!r.ok || book_count > kMaxBooks || book_count > r.left / 31u) {
     Clear();
     return false;
   }
   for (uint32_t i = 0; i < book_count && r.ok; i++) {
     const uint32_t klen = r.U16();
-    if (klen > kMaxKeyLen || !r.Need(klen))
-      break;
+    if (!r.ok || klen > kMaxKeyLen || !r.Need(klen)) {
+      Clear();
+      return false;
+    }
     std::string key((const char *)r.p, klen);
     r.p += klen;
     r.left -= klen;
@@ -454,7 +503,10 @@ bool Store::Parse(const unsigned char *data, size_t size) {
       b.progress_permille = 1000;
     if (b.furthest_permille > 1000)
       b.furthest_permille = 1000;
-    books_[key] = b;
+    if (!books_.emplace(key, b).second) {
+      Clear();
+      return false;
+    }
   }
   if (!r.ok || r.left != 0) {
     Clear();
@@ -465,26 +517,54 @@ bool Store::Parse(const unsigned char *data, size_t size) {
 }
 
 bool Store::Load(const std::string &path, const std::string &backup) {
-  std::string bytes;
-  if (ReadWholeFile(path, &bytes) &&
-      Parse((const unsigned char *)bytes.data(), bytes.size()))
+  disk_ready_=false;load_retry_=false;primary_known_=false;tracked_path_=path;
+  Clear();std::string raw;
+  const auto primary=ReadWholeFile(path,&raw);
+  auto remember=[&](const std::string&bytes){disk_ready_=true;primary_known_=true;primary_size_=bytes.size();primary_hash_=Fingerprint(bytes);};
+  if(primary==ReadState::Unavailable){load_retry_=true;return false;}
+  if(primary==ReadState::Bytes){
+   if(Parse((const unsigned char*)raw.data(),raw.size())){remember(raw);return true;}
+   if(parse_deferred_){load_retry_=true;return false;}
+  }
+  std::string bytes;const auto secondary=ReadWholeFile(backup,&bytes);
+  if(secondary==ReadState::Unavailable){load_retry_=true;Clear();return false;}
+  if(secondary==ReadState::Bytes){
+   if(Parse((const unsigned char*)bytes.data(),bytes.size())){
+    if(RestorePrimary(path,backup,primary,raw,bytes))remember(bytes);
+    else load_retry_=true; // readable backup, no writes until safely restored
     return true;
-  if (ReadWholeFile(backup, &bytes) &&
-      Parse((const unsigned char *)bytes.data(), bytes.size()))
-    return true;
-  Clear();
+   }
+   if(parse_deferred_)load_retry_=true;
+  }
+  Clear();disk_ready_=primary==ReadState::Missing&&secondary==ReadState::Missing;
   return false;
 }
 
 bool Store::Save(const std::string &path, const std::string &temp,
                  const std::string &backup) {
-  std::string bytes;
+  if(!disk_ready_&&tracked_path_==path)return false;
+  // Refuse to allocate or replace a valid on-disk snapshot with a file larger
+  // than the parser will ever accept. The live store remains dirty for retry.
+  if (books_.size()>kMaxBooks || days_.size()>kMaxDayHistory*2u) return false;
+  size_t encoded=kHeaderSize+24u+days_.size()*8u;
+  for(const auto& item:books_){
+    const size_t entry=31u+std::min(item.first.size(),(size_t)kMaxKeyLen);
+    if(encoded>kMaxFileSize || entry>kMaxFileSize-encoded)return false;
+    encoded+=entry;
+  }
+  if(!network_buffer_guard::Allow(0,encoded,kMaxFileSize,true))return false;
+  if(tracked_path_==path){
+   if(primary_known_?!FingerprintMatches(path,primary_size_,primary_hash_):!Missing(path))return false;
+  }else if(!Missing(path))return false;
+  std::string bytes;bytes.reserve(encoded);
   Serialize(&bytes);
   // Rewrite the existing temporary in place and rotate with renames: on a
   // nearly full card creating a new file costs seconds.
   if (!prefs_file_utils::CommitBytes(bytes.data(), bytes.size(), path, temp,
                                      path + ".old", backup))
     return false;
+  if(!ExactFile(path,bytes))return false;
+  tracked_path_=path;primary_known_=true;primary_size_=bytes.size();primary_hash_=Fingerprint(bytes);disk_ready_=true;
   dirty_ = false;
   return true;
 }
@@ -516,9 +596,12 @@ SessionTracker::SessionTracker(Store *store)
       session_seconds_(0), session_pages_(0), last_pos_(-1), last_count_(0) {}
 
 void SessionTracker::Start(const BookView &v, uint64_t now_ms) {
-  key_ = v.key ? v.key : "";
+  const size_t len=v.key?strlen(v.key):0;
+  if(len>kMaxKeyLen||!network_buffer_guard::Allow(key_.capacity(),len,kMaxKeyLen,true)){book_=nullptr;active_=false;start_retry_ms_=now_ms+5000;return;}
+  key_.assign(v.key?v.key:"",len);
   book_ = store_->GetOrCreate(key_);
-  active_ = true;
+  if(!book_){active_=false;start_retry_ms_=now_ms+5000;return;}
+  start_retry_ms_=0;active_ = true;
   paused_for_idle_ = false;
   last_input_ms_ = last_tick_ms_ = last_page_ms_ = now_ms;
   if (last_flush_ms_ == 0)
@@ -573,7 +656,7 @@ void SessionTracker::Tick(uint64_t now_ms, uint32_t wall, const BookView *view,
                           bool input) {
   if (!view || !view->key || view->page_count <= 0) {
     EndSession(now_ms, wall);
-    paused_for_idle_ = false;
+    paused_for_idle_ = false;start_retry_ms_=0;
     return;
   }
   if (active_ && key_ != view->key) {
@@ -586,9 +669,10 @@ void SessionTracker::Tick(uint64_t now_ms, uint32_t wall, const BookView *view,
     paused_for_idle_ = !input;
   }
   if (!active_) {
-    if (paused_for_idle_ && !input)
+    if ((paused_for_idle_ && !input)||now_ms<start_retry_ms_)
       return;
     Start(*view, now_ms);
+    if(!active_)return;
     if (book_->first_read == 0)
       book_->first_read = wall;
     book_->last_read = wall;

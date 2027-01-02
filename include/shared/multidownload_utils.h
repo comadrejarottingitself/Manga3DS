@@ -343,4 +343,14 @@ inline std::vector<QueueItem> DecodeQueue(const std::string &text) {
   return out;
 }
 
+// A strict transaction for persistent queues. Legacy non-empty line format is
+// still readable, but new empty queues have a valid explicit tombstone.
+inline bool DecodeQueueStrict(const std::string&text,std::vector<QueueItem>&result){
+ const size_t cap=(size_t)kMaxQueueItems*2050+32;if(text.empty()||text.size()>cap)return false;
+ size_t pos=text.compare(0,10,"M3QUEUE\t1\n")==0?10:0;std::vector<QueueItem> tmp;
+ while(pos<text.size()){size_t end=text.find('\n',pos);if(end==std::string::npos||end-pos>2050||tmp.size()>=(size_t)kMaxQueueItems)return false;std::string line=text.substr(pos,end-pos);pos=end+1;if(!line.empty()&&line.back()=='\r')line.pop_back();size_t tab=line.find('\t');if(tab==std::string::npos||line.find('\t',tab+1)!=std::string::npos)return false;QueueItem item={line.substr(0,tab),line.substr(tab+1)};if(!ValidQueueItem(item)||item.parent.find(' ')!=std::string::npos||item.chapter.find(' ')!=std::string::npos)return false;for(const auto&e:tmp)if(e.parent==item.parent&&e.chapter==item.chapter)return false;tmp.push_back(item);}
+ result=std::move(tmp);return true;
+}
+inline bool ReplaceParentStrict(const std::vector<QueueItem>&current,const std::string&parent,const std::vector<QueueItem>&remaining,std::vector<QueueItem>&out){std::vector<QueueItem> next;for(auto&r:current)if(r.parent!=parent)next.push_back(r);for(auto&r:remaining){if(r.parent!=parent||!ValidQueueItem(r))return false;next.push_back(r);}if(next.size()>(size_t)kMaxQueueItems)return false;std::string text="M3QUEUE\t1\n"+EncodeQueue(next);std::vector<QueueItem> parsed;if(!DecodeQueueStrict(text,parsed)||parsed.size()!=next.size())return false;out=std::move(parsed);return true;}
+
 } // namespace multidownload
